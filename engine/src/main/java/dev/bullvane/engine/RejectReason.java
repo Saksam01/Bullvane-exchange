@@ -10,5 +10,7 @@ public enum RejectReason {
     /** Cancel for an order that is not live (never existed, filled or already cancelled). */
     UNKNOWN_ORDER,
     /** Cancel sent by an account that does not own the order. */
-    NOT_OWNER
+    NOT_OWNER,
+    /** Trading in the symbol is halted (circuit breaker or operator). */
+    SYMBOL_HALTED
 }

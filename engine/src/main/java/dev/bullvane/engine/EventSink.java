@@ -30,6 +30,12 @@ public interface EventSink {
 
     void cancelRejected(long seq, long orderId, RejectReason reason);
 
+    /** Trading stopped. {@code triggerPrice} is the price that would have printed (0 for a manual halt). */
+    void halted(long seq, HaltReason reason, long referencePrice, long triggerPrice);
+
+    /** Trading resumed with this reference price (0 if the symbol has never traded). */
+    void resumed(long seq, long referencePrice);
+
     EventSink NOOP = new EventSink() {
         @Override
         public void accepted(long seq, long orderId, long accountId, Side side, OrderType type,
@@ -52,6 +58,14 @@ public interface EventSink {
 
         @Override
         public void cancelRejected(long seq, long orderId, RejectReason reason) {
+        }
+
+        @Override
+        public void halted(long seq, HaltReason reason, long referencePrice, long triggerPrice) {
+        }
+
+        @Override
+        public void resumed(long seq, long referencePrice) {
         }
     };
 }

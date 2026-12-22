@@ -145,6 +145,16 @@ public class BotRunner {
         return pnl;
     }
 
+    /** Demo: moves one symbol's fair value by {@code percent}. */
+    public boolean shock(String symbol, double percent) {
+        if (market == null || !market.symbols().contains(symbol)) {
+            return false;
+        }
+        log.info("Shock: {} fair value {}{}%", symbol, percent >= 0 ? "+" : "", percent);
+        market.shock(symbol, percent);
+        return true;
+    }
+
     public Level level() {
         return level;
     }

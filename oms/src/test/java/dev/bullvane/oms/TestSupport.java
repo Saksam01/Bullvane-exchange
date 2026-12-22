@@ -155,6 +155,27 @@ public abstract class TestSupport {
     }
 
     /** Waits until every committed command has been matched and settled. */
+    /**
+     * The state hash of the symbol's book rebuilt from scratch: every command in the outbox (the source of the
+     * whole log), with its recorded time, through a fresh engine with these circuit breaker settings.
+     */
+    protected String replayHash(String symbol, int bandBps, long windowMillis) {
+        dev.bullvane.engine.MatchingEngine fresh = new dev.bullvane.engine.MatchingEngine(symbol,
+                dev.bullvane.engine.EventSink.NOOP, bandBps, windowMillis);
+        db.sql("""
+                        SELECT seq, command, order_id, user_id, side, tif, price_ticks, qty, (EXTRACT(EPOCH FROM created_at) * 1000)::bigint
+                        FROM outbox WHERE symbol = ? ORDER BY seq""")
+                .param(symbol)
+                .query(rs -> {
+                    String side = rs.getString(5);
+                    String tif = rs.getString(6);
+                    fresh.process(rs.getLong(1), rs.getLong(9), new dev.bullvane.protocol.CommandMessage(symbol, rs.getLong(1),
+                            rs.getString(2), rs.getLong(3), rs.getLong(4), side == null ? null : dev.bullvane.engine.Side.valueOf(side),
+                            tif == null ? null : dev.bullvane.engine.TimeInForce.valueOf(tif), rs.getLong(7), rs.getLong(8)).toCommand());
+                });
+        return Long.toHexString(fresh.stateHash());
+    }
+
     protected void awaitSettled() {
         long deadline = System.currentTimeMillis() + 60_000;
         while (System.currentTimeMillis() < deadline) {

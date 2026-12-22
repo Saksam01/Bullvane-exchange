@@ -2,6 +2,8 @@ package dev.bullvane.engineservice;
 
 import dev.bullvane.engine.CancelReason;
 import dev.bullvane.engine.EventSink;
+import dev.bullvane.engine.HaltReason;
+import dev.bullvane.engine.EngineSnapshot;
 import dev.bullvane.engine.MatchingEngine;
 import dev.bullvane.engine.OrderType;
 import dev.bullvane.engine.RejectReason;
@@ -12,6 +14,7 @@ import dev.bullvane.protocol.CommandMessage;
 import dev.bullvane.protocol.EngineEvent;
 import dev.bullvane.protocol.EventsMessage;
 import dev.bullvane.protocol.Level;
+import dev.bullvane.protocol.SnapshotMessage;
 import dev.bullvane.protocol.Topics;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -58,9 +61,12 @@ import org.slf4j.LoggerFactory;
  * then gets {@link ProducerFencedException} on its next write and stops. Two engines can never both
  * publish for the same symbol.
  *
- * <p><b>Recovery.</b> On start the worker replays the command log from the beginning up to the committed
- * offset without producing anything (those events are already published). The engine is deterministic, so
- * this rebuilds exactly the books that existed. Snapshots, to bound replay time, come in phase 5.
+ * <p><b>Recovery.</b> Every {@code snapshotEvery} commands the worker adds a snapshot of its books to the
+ * batch's transaction, so a snapshot commits together with the consumer offset it reflects. On start it
+ * loads the latest snapshot at or below the committed offset, checks every book against the state hash
+ * recorded with it, and replays only the commands after it, producing nothing (those events are already
+ * published). Without a usable snapshot it replays the whole log. The engine is deterministic, so either
+ * way it rebuilds exactly the books that existed.
  */
 final class PartitionWorker implements Runnable {
 
@@ -76,6 +82,7 @@ final class PartitionWorker implements Runnable {
     private final Map<String, SymbolStatus> status;
     private volatile KafkaConsumer<String, byte[]> consumer;
     private volatile boolean running = true;
+    private volatile boolean killed;
     private volatile String state = "STARTING";
     private volatile long replayed;
     private volatile long rebuildMillis;
@@ -86,7 +93,18 @@ final class PartitionWorker implements Runnable {
     private volatile long lag;
     private final Counter restarts;
 
-    PartitionWorker(int partition, String bootstrap, Map<String, SymbolStatus> status, MeterRegistry metrics) {
+    private final EngineService.Options options;
+    private int sinceSnapshot;
+    private volatile long restoredFromOffset = -1;
+    private final Counter snapshots;
+    private final Timer snapshotTimer;
+
+    PartitionWorker(int partition, String bootstrap, Map<String, SymbolStatus> status, MeterRegistry metrics,
+                    EngineService.Options options) {
+        this.options = options;
+        this.snapshots = metrics.counter("engine.snapshots", "partition", Integer.toString(partition));
+        this.snapshotTimer = Timer.builder("engine.snapshot.write").tag("partition", Integer.toString(partition))
+                .register(metrics);
         String p = Integer.toString(partition);
         // Matching takes well under a microsecond, so the histogram starts at 100 ns.
         this.matchTimer = Timer.builder("engine.match").description("matching one command, in the engine only")
@@ -150,7 +168,9 @@ final class PartitionWorker implements Runnable {
                 lag = c.currentLag(commands).orElse(0);
             }
         } catch (WakeupException e) {
-            // stop() was called
+            // stop() or kill() was called
+        } catch (Killed e) {
+            // kill(): died mid-batch with the transaction still open, as a crash would
         } catch (RuntimeException e) {
             if (fenced(e)) {
                 state = "FENCED";
@@ -160,7 +180,9 @@ final class PartitionWorker implements Runnable {
                 log.error("partition {}: engine failed", partition, e);
             }
         } finally {
-            if (!"FENCED".equals(state) && !"FAILED".equals(state)) {
+            if (killed) {
+                state = "KILLED";
+            } else if (!"FENCED".equals(state) && !"FAILED".equals(state)) {
                 state = "STOPPED";
             }
         }
@@ -174,12 +196,13 @@ final class PartitionWorker implements Runnable {
             sink.target = collector;
             for (ConsumerRecord<String, byte[]> r : batch) {
                 CommandMessage cmd = Codec.command(r.value());
-                MatchingEngine engine = engines.computeIfAbsent(cmd.symbol(), s -> new MatchingEngine(s, sink));
+                MatchingEngine engine = engines.computeIfAbsent(cmd.symbol(), this::newEngine);
                 long t0 = System.nanoTime();
-                boolean applied = engine.process(cmd.seq(), cmd.toCommand());
+                boolean applied = engine.process(cmd.seq(), r.timestamp(), cmd.toCommand());
                 matchTimer.record(System.nanoTime() - t0, java.util.concurrent.TimeUnit.NANOSECONDS);
                 commandCounter.increment();
                 if (applied) {
+                    sinceSnapshot++;
                     List<Level> book = depth.computeIfAbsent(cmd.symbol(), s -> new DepthTracker()).diff(engine.book());
                     producer.send(new ProducerRecord<>(Topics.EVENTS, partition, cmd.symbol(),
                             Codec.encode(new EventsMessage(cmd.symbol(), cmd.seq(), collector.drain(), book))));
@@ -187,11 +210,19 @@ final class PartitionWorker implements Runnable {
                 // A duplicate (seq already applied, e.g. the order service re-published after a crash) produces nothing.
             }
             sink.target = EventSink.NOOP;
+            if (killed) {
+                throw new Killed();            // the events were sent but never committed: readers will never see them
+            }
+            if (sinceSnapshot >= options.snapshotEvery()) {
+                writeSnapshot(producer, c.position(commands));
+            }
             long c0 = System.nanoTime();
             producer.sendOffsetsToTransaction(Map.of(commands, new OffsetAndMetadata(c.position(commands))), c.groupMetadata());
             producer.commitTransaction();
             commitTimer.record(System.nanoTime() - c0, java.util.concurrent.TimeUnit.NANOSECONDS);
             publishStatus();
+        } catch (WakeupException e) {
+            throw e;                           // stopping: leave the transaction for the next owner to abort
         } catch (KafkaException e) {
             if (fenced(e)) {
                 throw e;                       // a newer instance owns this partition now: stop, don't retry
@@ -234,24 +265,89 @@ final class PartitionWorker implements Runnable {
         return false;
     }
 
-    /** Replays commands [0, committed offset) into fresh books without producing anything. */
+    private MatchingEngine newEngine(String symbol) {
+        return new MatchingEngine(symbol, sink, options.bandBps(), options.bandWindowMillis());
+    }
+
+    /** Adds a snapshot of every book on this partition, as of {@code offset}, to the open transaction. */
+    private void writeSnapshot(KafkaProducer<String, byte[]> producer, long offset) {
+        long t0 = System.nanoTime();
+        List<EngineSnapshot> all = engines.values().stream().map(MatchingEngine::snapshot).toList();
+        producer.send(new ProducerRecord<>(Topics.SNAPSHOTS, partition, SnapshotMessage.key(partition),
+                Codec.encode(new SnapshotMessage(partition, offset, all))));
+        sinceSnapshot = 0;
+        snapshots.increment();
+        snapshotTimer.record(System.nanoTime() - t0, java.util.concurrent.TimeUnit.NANOSECONDS);
+    }
+
+    /**
+     * The newest committed snapshot of this partition taken at or before {@code upTo}, or null. Compaction
+     * keeps only the latest few, so reading the whole partition is cheap.
+     */
+    private SnapshotMessage latestSnapshot(long upTo) {
+        TopicPartition tp = new TopicPartition(Topics.SNAPSHOTS, partition);
+        Properties p = consumerProps();
+        p.remove(ConsumerConfig.GROUP_ID_CONFIG);
+        p.put(ConsumerConfig.MAX_PARTITION_FETCH_BYTES_CONFIG, "16777216");
+        try (KafkaConsumer<String, byte[]> sc = new KafkaConsumer<>(p)) {
+            sc.assign(List.of(tp));
+            sc.seekToBeginning(List.of(tp));
+            long end = sc.endOffsets(List.of(tp)).get(tp);
+            SnapshotMessage best = null;
+            while (sc.position(tp) < end) {
+                for (ConsumerRecord<String, byte[]> r : sc.poll(Duration.ofMillis(200))) {
+                    SnapshotMessage s = Codec.snapshot(r.value());
+                    if (s.offset() <= upTo && (best == null || s.offset() >= best.offset())) {   // later record wins
+                        best = s;
+                    }
+                }
+            }
+            return best;
+        }
+    }
+
+    /** Restores the books from the latest usable snapshot; returns the offset to replay from (0: none usable). */
+    private long restoreSnapshot(long upTo) {
+        if (!options.restoreFromSnapshots() || upTo == 0) {
+            return 0;
+        }
+        SnapshotMessage s = latestSnapshot(upTo);
+        if (s == null) {
+            return 0;
+        }
+        try {
+            for (EngineSnapshot e : s.engines()) {
+                engines.put(e.symbol(), MatchingEngine.restore(e, sink));
+            }
+            return s.offset();
+        } catch (RuntimeException e) {
+            log.warn("partition {}: snapshot at offset {} is unusable ({}), replaying the whole log", partition, s.offset(), e.getMessage());
+            engines.clear();
+            return 0;
+        }
+    }
+
+    /** Restores the latest snapshot, then replays commands up to the committed offset, producing nothing. */
     private void rebuild(KafkaConsumer<String, byte[]> c) {
         state = "REBUILDING";
         long started = System.nanoTime();
         engines.clear();
         depth.clear();
         sink.target = EventSink.NOOP;
+        sinceSnapshot = 0;
         OffsetAndMetadata committed = c.committed(Set.of(commands)).get(commands);
         long upTo = committed == null ? 0 : committed.offset();
+        long from = restoreSnapshot(upTo);
+        restoredFromOffset = from > 0 ? from : -1;
         long count = 0;
-        c.seek(commands, 0);
+        c.seek(commands, from);
         while (c.position(commands) < upTo) {
             for (ConsumerRecord<String, byte[]> r : c.poll(Duration.ofMillis(200))) {
                 if (r.offset() >= upTo) {
                     break;
                 }
                 CommandMessage cmd = Codec.command(r.value());
-                engines.computeIfAbsent(cmd.symbol(), s -> new MatchingEngine(s, sink)).process(cmd.seq(), cmd.toCommand());
+                engines.computeIfAbsent(cmd.symbol(), this::newEngine).process(cmd.seq(), r.timestamp(), cmd.toCommand());
                 count++;
             }
         }
@@ -262,10 +358,14 @@ final class PartitionWorker implements Runnable {
             depth.put(symbol, t);
         });
         replayed = count;
+        // The tail just replayed is not covered by any snapshot yet. Count it, so a long tail is snapshotted by
+        // the first batch after going live instead of being replayed again by every restart until then.
+        sinceSnapshot = (int) Math.min(count, Integer.MAX_VALUE);
         rebuildMillis = (System.nanoTime() - started) / 1_000_000;
         publishStatus();
-        log.info("partition {}: rebuilt {} book(s) from {} commands (offset {}) in {} ms{}", partition, engines.size(),
-                count, upTo, rebuildMillis, engines.isEmpty() ? "" : ", state " + hashes());
+        log.info("partition {}: rebuilt {} book(s) from {} + {} commands (offset {}) in {} ms{}", partition, engines.size(),
+                from > 0 ? "snapshot at " + from : "no snapshot", count, upTo, rebuildMillis,
+                engines.isEmpty() ? "" : ", state " + hashes());
     }
 
     private String hashes() {
@@ -277,7 +377,23 @@ final class PartitionWorker implements Runnable {
     private void publishStatus() {
         engines.forEach((symbol, e) -> status.put(symbol, new SymbolStatus(symbol, partition, e.lastSeq(),
                 e.book().orderCount(), e.book().bestBid(), e.book().bestAsk(), e.book().lastTradeId(),
-                Long.toHexString(e.stateHash()))));
+                Long.toHexString(e.stateHash()), e.book().halted(), e.book().referencePrice())));
+    }
+
+    /**
+     * Simulates a hard crash for chaos tests and demos: the worker stops wherever it is. A batch in progress
+     * is abandoned with its Kafka transaction still open, exactly what {@code kill -9} would leave behind;
+     * the next owner's {@code initTransactions} aborts it.
+     */
+    void kill() {
+        killed = true;
+        stop();
+    }
+
+    private static final class Killed extends RuntimeException {
+        Killed() {
+            super("killed", null, false, false);
+        }
     }
 
     void stop() {
@@ -302,6 +418,14 @@ final class PartitionWorker implements Runnable {
 
     long replayed() {
         return replayed;
+    }
+
+    long restoredFromOffset() {
+        return restoredFromOffset;
+    }
+
+    long snapshotsWritten() {
+        return (long) snapshots.count();
     }
 
     long rebuildMillis() {
@@ -366,6 +490,16 @@ final class PartitionWorker implements Runnable {
         @Override
         public void cancelRejected(long seq, long orderId, RejectReason reason) {
             target.cancelRejected(seq, orderId, reason);
+        }
+
+        @Override
+        public void halted(long seq, HaltReason reason, long referencePrice, long triggerPrice) {
+            target.halted(seq, reason, referencePrice, triggerPrice);
+        }
+
+        @Override
+        public void resumed(long seq, long referencePrice) {
+            target.resumed(seq, referencePrice);
         }
     }
 }

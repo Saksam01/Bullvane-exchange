@@ -153,16 +153,6 @@ class KafkaPipelineTest extends TestSupport {
 
     /** Rebuilds the symbol's book from the outbox (the source of every command) in a fresh engine. */
     private String cleanReplayHash(String symbol) {
-        MatchingEngine fresh = new MatchingEngine(symbol, EventSink.NOOP);
-        db.sql("SELECT seq, command, order_id, user_id, side, tif, price_ticks, qty FROM outbox WHERE symbol = ? ORDER BY seq")
-                .param(symbol)
-                .query(rs -> {
-                    String side = rs.getString(5);
-                    String tif = rs.getString(6);
-                    fresh.process(rs.getLong(1), new CommandMessage(symbol, rs.getLong(1), rs.getString(2), rs.getLong(3),
-                            rs.getLong(4), side == null ? null : Side.valueOf(side), tif == null ? null : TimeInForce.valueOf(tif),
-                            rs.getLong(7), rs.getLong(8)).toCommand());
-                });
-        return Long.toHexString(fresh.stateHash());
+        return replayHash(symbol, EngineService.Options.DEFAULT.bandBps(), EngineService.Options.DEFAULT.bandWindowMillis());
     }
 }

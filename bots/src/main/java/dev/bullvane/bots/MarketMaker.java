@@ -41,6 +41,9 @@ public final class MarketMaker implements Bot {
         return 1_200;
     }
 
+    /** Halted symbols whose quotes this maker has already pulled. */
+    private final java.util.Set<String> pulled = new java.util.HashSet<>();
+
     @Override
     public void step(Exchange ex, Market m, SplittableRandom rnd) {
         List<String> symbols = m.symbols();
@@ -51,6 +54,18 @@ public final class MarketMaker implements Bot {
             ex.balances().forEach((asset, h) -> shares.put(asset, h.total()));
         }
         String sym = symbols.get(next++ % symbols.size());
+        if (m.halted(sym)) {
+            // Pull the quotes, once per halt, as real market makers do. Left in the book, quotes from just before
+            // the halt would trade the moment it resumes, at prices the market has already moved away from,
+            // and halt the symbol straight away again.
+            if (pulled.add(sym)) {
+                for (Exchange.OpenOrder o : ex.openOrders(sym)) {
+                    ex.cancel(o.id());
+                }
+            }
+            return;
+        }
+        pulled.remove(sym);
         long fair = Math.round(m.fair(sym));
         long skew = skew(shares.getOrDefault(sym, startingShares), startingShares);
 

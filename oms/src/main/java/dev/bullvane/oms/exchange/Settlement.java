@@ -1,5 +1,6 @@
 package dev.bullvane.oms.exchange;
 
+import dev.bullvane.engine.HaltReason;
 import dev.bullvane.engine.Side;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -35,6 +36,8 @@ class Settlement {
     private final int takerBps;
     private final int makerBps;
 
+    private final MeterRegistry metrics;
+    private final int haltSeconds;
     private final Timer ackTimer;
     private final Timer batchTimer;
     private final Counter trades;
@@ -43,6 +46,8 @@ class Settlement {
     Settlement(JdbcClient db, TransactionTemplate tx, Accounts accounts, Ledger ledger, BullvaneProperties props,
                MeterRegistry metrics) {
         // Order committed -> through outbox, log and engine -> acceptance settled. The latency a trader feels.
+        this.metrics = metrics;
+        this.haltSeconds = props.breaker().haltSeconds();
         this.ackTimer = Timer.builder("oms.order.ack").description("order committed until the engine's acceptance is settled")
                 .publishPercentileHistogram().register(metrics);
         this.batchTimer = Timer.builder("oms.settlement.batch").publishPercentileHistogram().register(metrics);
@@ -77,6 +82,13 @@ class Settlement {
     /**
      * Settles batches for several symbols in <b>one</b> transaction: one disk flush for everything one poll
      * of the events topic returned. Symbols are locked in name order, so two callers can never deadlock.
+     *
+     * <p>Every user account the batch can touch is locked up front, in one statement, in ascending id order.
+     * Locking them trade by trade instead would hold the first trade's accounts while waiting for the next
+     * trade's, which is not one global order: an order being placed meanwhile, holding one of the next
+     * trade's accounts and waiting for one of the first's, deadlocks with settlement (the chaos test found
+     * exactly this). Placement locks only its owner's two accounts and never a platform account, so once
+     * settlement holds all its user accounts no cycle with it is possible.
      */
     int applyAll(Map<String, List<Settled>> batches) {
         if (batches.values().stream().allMatch(List::isEmpty)) {
@@ -84,6 +96,7 @@ class Settlement {
         }
         Timer.Sample sample = Timer.start();
         Integer applied = Retry.transient_(() -> tx.execute(status -> {
+            lockAccountsOf(batches);
             int n = 0;
             for (Map.Entry<String, List<Settled>> e : new java.util.TreeMap<>(batches).entrySet()) {
                 n += applyIn(e.getKey(), e.getValue());
@@ -93,6 +106,38 @@ class Settlement {
         sample.stop(batchTimer);
         commands.increment(applied == null ? 0 : applied);
         return applied == null ? 0 : applied;
+    }
+
+    /** Locks, in ascending id order, every account owned by a user whose order the batch settles. */
+    private void lockAccountsOf(Map<String, List<Settled>> batches) {
+        java.util.Set<Long> users = new java.util.HashSet<>();
+        java.util.Set<Long> orderIds = new java.util.HashSet<>();
+        for (List<Settled> batch : batches.values()) {
+            for (Settled c : batch) {
+                for (EngineEvent e : c.events()) {
+                    switch (e) {
+                        case EngineEvent.Trade t -> {
+                            users.add(t.makerUserId());
+                            users.add(t.takerUserId());
+                        }
+                        case EngineEvent.Rejected r -> orderIds.add(r.orderId());
+                        case EngineEvent.Cancelled x -> orderIds.add(x.orderId());
+                        default -> {
+                            // no account moves
+                        }
+                    }
+                }
+            }
+        }
+        if (users.isEmpty() && orderIds.isEmpty()) {
+            return;
+        }
+        db.sql("""
+                        SELECT id FROM accounts
+                        WHERE owner_id = ANY(?::bigint[]) OR owner_id IN (SELECT user_id FROM orders WHERE id = ANY(?::bigint[]))
+                        ORDER BY id FOR UPDATE""")
+                .params(users.toArray(Long[]::new), orderIds.toArray(Long[]::new))
+                .query(Long.class).list();
     }
 
     /** Applies one symbol's batch inside the caller's transaction. */
@@ -124,6 +169,20 @@ class Settlement {
                     case EngineEvent.CancelRejected cr -> {
                         // The order filled or was cancelled before the cancel arrived. Nothing to undo.
                     }
+                    case EngineEvent.Halted h -> {
+                        // A price-band halt resumes by itself after haltSeconds; a manual one waits for an admin.
+                        db.sql("""
+                                        UPDATE symbols SET status = 'HALTED', halt_reason = ?, halted_at = now(),
+                                               halted_until = CASE WHEN ? THEN now() + make_interval(secs => ?) END
+                                        WHERE symbol = ?""")
+                                .params(h.reason().name(), h.reason() == HaltReason.PRICE_BAND, haltSeconds, symbol)
+                                .update();
+                        metrics.counter("oms.halts", "reason", h.reason().name()).increment();
+                    }
+                    case EngineEvent.Resumed r -> db.sql("""
+                                    UPDATE symbols SET status = 'TRADING', halt_reason = NULL, halted_at = NULL, halted_until = NULL
+                                    WHERE symbol = ?""")
+                            .param(symbol).update();
                 }
             }
             last = c.seq();

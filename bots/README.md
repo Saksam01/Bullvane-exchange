@@ -16,6 +16,8 @@ Prices come from two places:
 - **Fair value:** a random walk per symbol with occasional jumps, standing in for news.
 - **The real market:** top of book and last trade, polled from market data's REST API. Fair value is gently pulled toward where the market actually trades, so the two never drift apart.
 
+When a symbol halts, every bot leaves it alone: market makers stop quoting it, noise traders pick other symbols, and momentum traders drop its price history so the jump doesn't count as a trend. They resume when the ticker says `TRADING` again.
+
 ## Load levels
 
 | Level | Speed | Use |
@@ -28,7 +30,10 @@ Prices come from two places:
 ```sh
 curl -X PUT localhost:8084/v1/bots/level -H 'Content-Type: application/json' -d '{"level":"BUSY"}'
 curl localhost:8084/v1/bots          # per bot: orders, accepted, rejects by reason, cancels, latency, trading result
+curl -X POST localhost:8084/v1/bots/shock -H 'Content-Type: application/json' -d '{"symbol":"INFY","percent":8}'
 ```
+
+`shock` moves a symbol's fair value at once (at most ±50%), standing in for sudden news. The bots chase it, and the circuit breaker halts the symbol.
 
 ## Details that matter
 

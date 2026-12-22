@@ -47,4 +47,14 @@ final class RecordingSink implements EventSink {
     public void cancelRejected(long seq, long orderId, RejectReason reason) {
         events.add(new Event.CancelRejected(seq, orderId, reason));
     }
+
+    @Override
+    public void halted(long seq, HaltReason reason, long referencePrice, long triggerPrice) {
+        events.add(new Event.Halted(seq, reason, referencePrice, triggerPrice));
+    }
+
+    @Override
+    public void resumed(long seq, long referencePrice) {
+        events.add(new Event.Resumed(seq, referencePrice));
+    }
 }

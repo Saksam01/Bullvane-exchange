@@ -65,6 +65,9 @@ class DifferentialTest {
         assertTrue(seen.getOrDefault(Event.Rejected.class, 0) > 0, "some rejects");
         assertTrue(seen.getOrDefault(Event.CancelRejected.class, 0) > 0, "some cancel rejects");
         for (CancelReason reason : CancelReason.values()) {
+            if (reason == CancelReason.CIRCUIT_BREAKER) {
+                continue;                                  // no price band here: CircuitBreakerTest covers it
+            }
             assertTrue(cancels.getOrDefault(reason, 0) > 0, "some cancels for " + reason);
         }
         System.out.printf("seed %d: %,d commands, %,d trades, %s, max book %,d orders%n",

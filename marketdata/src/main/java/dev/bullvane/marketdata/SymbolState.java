@@ -32,11 +32,13 @@ final class SymbolState {
     record Trade(long id, long price, long qty, Side takerSide, long time) {
     }
 
-    record Ticker(String symbol, Long last, Long open, Long high, Long low, long volume, long trades) {
+    /** {@code status} is TRADING or HALTED; {@code haltReason} PRICE_BAND or MANUAL while halted. */
+    record Ticker(String symbol, Long last, Long open, Long high, Long low, long volume, long trades,
+                  String status, String haltReason) {
     }
 
     /** What changed after one events message. Empty lists mean nothing to publish. */
-    record Update(List<Level> book, long bookSeq, List<Trade> trades, Map<String, CandleSeries.Candle> candles) {
+    record Update(List<Level> book, long bookSeq, List<Trade> trades, Map<String, CandleSeries.Candle> candles, boolean statusChanged) {
         boolean isEmpty() {
             return book.isEmpty() && trades.isEmpty();
         }
@@ -61,6 +63,9 @@ final class SymbolState {
         INTERVALS.forEach((name, ms) -> candles.put(name, new CandleSeries(ms, 720)));
     }
 
+    private String status = "TRADING";
+    private String haltReason;
+
     Update apply(EventsMessage m, long timeMs) {
         engineSeq = m.seq();
         for (Level l : m.book()) {
@@ -74,10 +79,19 @@ final class SymbolState {
         if (!m.book().isEmpty()) {
             bookSeq++;
         }
+        boolean statusChanged = false;
         List<Trade> trades = new ArrayList<>(2);
         Map<String, CandleSeries.Candle> touched = new LinkedHashMap<>();
         for (EngineEvent e : m.events()) {
-            if (e instanceof EngineEvent.Trade t) {
+            if (e instanceof EngineEvent.Halted h) {
+                status = "HALTED";
+                haltReason = h.reason().name();
+                statusChanged = true;
+            } else if (e instanceof EngineEvent.Resumed) {
+                status = "TRADING";
+                haltReason = null;
+                statusChanged = true;
+            } else if (e instanceof EngineEvent.Trade t) {
                 Trade trade = new Trade(t.tradeId(), t.price(), t.qty(), t.takerSide(), timeMs);
                 trades.add(trade);
                 recentTrades.addFirst(trade);
@@ -97,7 +111,7 @@ final class SymbolState {
                 candles.forEach((name, series) -> touched.put(name, series.onTrade(timeMs, t.price(), t.qty())));
             }
         }
-        return new Update(m.book(), bookSeq, trades, touched);
+        return new Update(m.book(), bookSeq, trades, touched, statusChanged);
     }
 
     List<Trade> recentTrades() {
@@ -105,6 +119,6 @@ final class SymbolState {
     }
 
     Ticker ticker() {
-        return new Ticker(symbol, last, open, high, low, volume, tradeCount);
+        return new Ticker(symbol, last, open, high, low, volume, tradeCount, status, haltReason);
     }
 }

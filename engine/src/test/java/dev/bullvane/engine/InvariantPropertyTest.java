@@ -142,5 +142,13 @@ class InvariantPropertyTest {
         @Override
         public void cancelRejected(long seq, long orderId, RejectReason reason) {
         }
+
+        @Override
+        public void halted(long seq, HaltReason reason, long referencePrice, long triggerPrice) {
+        }
+
+        @Override
+        public void resumed(long seq, long referencePrice) {
+        }
     }
 }

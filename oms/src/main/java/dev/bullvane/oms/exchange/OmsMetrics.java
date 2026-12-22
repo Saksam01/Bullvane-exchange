@@ -32,6 +32,8 @@ class OmsMetrics {
                         SELECT COALESCE(SUM(s.next_seq - 1 - p.applied_seq), 0)
                         FROM symbol_sequences s JOIN settlement_progress p USING (symbol)"""))
                 .description("commands accepted but not yet settled, all symbols").register(metrics);
+        Gauge.builder("oms.symbols.halted", this, m -> m.count("SELECT COUNT(*) FROM symbols WHERE status = 'HALTED'"))
+                .description("symbols halted right now, by circuit breaker or admin").register(metrics);
         Gauge.builder("oms.invariants.ok", invariantsOk, AtomicInteger::get)
                 .description("1 when every ledger invariant holds").register(metrics);
     }

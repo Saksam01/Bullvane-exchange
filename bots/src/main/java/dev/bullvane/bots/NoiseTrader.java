@@ -40,7 +40,14 @@ public final class NoiseTrader implements Bot {
 
     @Override
     public void step(Exchange ex, Market m, SplittableRandom rnd) {
-        List<String> symbols = m.symbols();
+        for (String h : m.symbols()) {
+            ArrayDeque<Long> mine = resting.get(h);
+            if (m.halted(h) && mine != null && !mine.isEmpty()) {
+                mine.forEach(ex::cancel);              // out of a halted symbol: no stale orders when it reopens
+                mine.clear();
+            }
+        }
+        List<String> symbols = m.tradable();
         if (symbols.isEmpty()) {
             return;
         }

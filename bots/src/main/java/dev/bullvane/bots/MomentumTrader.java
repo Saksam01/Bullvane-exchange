@@ -52,6 +52,10 @@ public final class MomentumTrader implements Bot {
         String best = null;
         double strongest = 0;
         for (String s : symbols) {
+            if (m.halted(s)) {
+                history.remove(s);                     // a halt breaks the trend: start the window again
+                continue;
+            }
             long price = m.mid(s);
             ArrayDeque<Long> h = history.computeIfAbsent(s, k -> new ArrayDeque<>());
             h.addLast(price);

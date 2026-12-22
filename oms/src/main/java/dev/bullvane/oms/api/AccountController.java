@@ -32,12 +32,13 @@ class AccountController {
 
     @GetMapping("/v1/symbols")
     List<SymbolView> symbols() {
-        return db.sql("SELECT symbol, name, ref_price_ticks, last_price_ticks, status FROM symbols ORDER BY symbol")
+        return db.sql("SELECT symbol, name, ref_price_ticks, last_price_ticks, status, halt_reason, halted_until FROM symbols ORDER BY symbol")
                 .query((rs, n) -> {
                     long last = rs.getLong(4);
                     boolean traded = !rs.wasNull();        // wasNull() refers to the column read just before it
                     return new SymbolView(rs.getString(1), rs.getString(2), Money.ticksToRupees(rs.getLong(3)),
-                            traded ? Money.ticksToRupees(last) : null, rs.getString(5));
+                            traded ? Money.ticksToRupees(last) : null, rs.getString(5), rs.getString(6),
+                            rs.getTimestamp(7) == null ? null : rs.getTimestamp(7).toInstant());
                 })
                 .list();
     }

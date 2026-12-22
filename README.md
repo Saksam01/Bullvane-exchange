@@ -10,13 +10,13 @@ The full design is in [`../PLAN.md`](../PLAN.md) for now; it moves to `docs/ARCH
 
 | Module | Status | What it is |
 |---|---|---|
-| [`engine`](engine/README.md) | Phase 1 done | Single-threaded matching engine: price-time priority, partial fills, MARKET / IOC / FOK, self-trade prevention, replay-safe sequencing. Tested against a reference matcher on 1,000,000 random orders. |
-| [`protocol`](protocol/src/main/java/dev/bullvane/protocol) | Phase 3 done | Kafka topic layout and the command / event messages shared by the services. |
-| [`engine-service`](engine-service/README.md) | Phase 3 done | The engines as a Kafka consume-match-produce service: one partition and thread per symbol, exactly-once transactions, zombie fencing, rebuild from the log, self-restarting workers. |
-| [`oms`](oms/README.md) | Phases 2–3 done | Accounts and JWT auth, idempotent order and cancel APIs, risk checks, reservations, double-entry ledger in PostgreSQL, outbox, settlement, crash rebuild. 29 integration tests against real PostgreSQL. |
-| [`marketdata`](marketdata/README.md) | Phase 4 done | Books, trades, candles and tickers over WebSockets, rebuilt from the event log. Sequence numbers, resync, and slow-client conflation. |
-| [`bots`](bots/README.md) | Phase 5 done | Market makers, noise and momentum traders that trade through the public API. Four load levels, switchable live. |
-| [`ops`](ops/README.md) | Phase 5 done | Prometheus and a provisioned Grafana dashboard: throughput, p50/p99 latency, Kafka lag, backlogs, ledger invariants. |
+| [`engine`](engine/README.md) | Phases 1, 6 done | Single-threaded matching engine: price-time priority, partial fills, MARKET / IOC / FOK, self-trade prevention, replay-safe sequencing, a price-band circuit breaker, and snapshots verified by state hash. Tested against a reference matcher on 1,000,000 random orders. |
+| [`protocol`](protocol/src/main/java/dev/bullvane/protocol) | Phases 3, 6 done | Kafka topic layout and the command / event messages shared by the services. |
+| [`engine-service`](engine-service/README.md) | Phases 3, 6 done | The engines as a Kafka consume-match-produce service: one partition and thread per symbol, exactly-once transactions, zombie fencing, recovery from snapshot + log tail, self-restarting workers. |
+| [`oms`](oms/README.md) | Phases 2, 3, 6 done | Accounts and JWT auth, idempotent order and cancel APIs, risk checks, reservations, double-entry ledger in PostgreSQL, outbox, settlement, crash rebuild, halts. 32 integration tests against real PostgreSQL, including a chaos test that kills the engine 6 times under load. |
+| [`marketdata`](marketdata/README.md) | Phases 4, 6 done | Books, trades, candles and tickers over WebSockets, rebuilt from the event log. Sequence numbers, resync, slow-client conflation, and halt status on tickers. |
+| [`bots`](bots/README.md) | Phases 5, 6 done | Market makers, noise and momentum traders that trade through the public API. Four load levels, switchable live, and a price shock for demos. They pull their orders from a halted symbol. |
+| [`ops`](ops/README.md) | Phases 5, 6 done | Prometheus and a provisioned Grafana dashboard: throughput, p50/p99 latency, Kafka lag, backlogs, ledger invariants, halts and snapshots. |
 | `web` | Planned | Terminal, portfolio, ledger and system console (designs ready). |
 
 ## Build
@@ -26,7 +26,7 @@ Needs JDK 21 and Maven 3.9.
 Needs Docker for the full stack and the Kafka pipeline tests.
 
 ```sh
-mvn install          # all 92 tests, about 3 minutes (the Kafka tests start Redpanda in Docker)
+mvn install          # all 111 tests, about 4 minutes (the Kafka tests start Redpanda in Docker)
 mvn test -Pdeep      # also the 1,000,000-order differential run
 ```
 
@@ -57,7 +57,27 @@ Without Docker, `--spring.profiles.active=dev` runs the order service alone, wit
 4. Start the engine service again. It replays the log, rebuilds every book, and matches the queued orders.
 5. Check `GET /v1/system/invariants`: all seven hold. `GET /v1/system/engines` shows each book's state hash, which equals a clean replay of the full command log.
 
-With the bots running at BUSY, the engine was restarted mid-trading. It rebuilt all 10 books from 63,000 commands in 8 s, every partition in parallel, while orders queued in Kafka. The ledger invariants held throughout, and the dashboard shows the dip and recovery. Rebuild time grows with the log; phase 6 adds snapshots.
+With the bots running at BUSY, the engine was restarted mid-trading. It rebuilt all 10 books from 63,000 commands in 8 s, every partition in parallel, while orders queued in Kafka. The ledger invariants held throughout, and the dashboard shows the dip and recovery.
+
+**With snapshots** (phase 6), a restart loads each partition's latest snapshot and replays only the commands after it. Killed at STRESS on the same 31,600-command log:
+
+| Restart | Commands replayed | Slowest partition |
+|---|---|---|
+| Full replay (`BULLVANE_RESTORE_SNAPSHOTS=false`) | 31,617 | 3.2 s |
+| From snapshots (every 1,000 commands) | 5,911 | 2.5 s |
+
+About 2 s of any restart is Kafka connection setup, so at this size the saving is modest. What matters is that the snapshot restart stays at this size however long the log grows; the full replay doesn't. After six kills in this session, all ledger invariants still held.
+
+`ChaosTest` automates the whole demo: 6 hard kills mid-batch, with Kafka transactions left open, while 6 traders trade. Nothing is lost or duplicated, and every book equals a clean replay of the log.
+
+### The circuit breaker demo
+
+1. Run the bots at BUSY or STRESS.
+2. Shock a stock: `curl -X POST localhost:8084/v1/bots/shock -H 'Content-Type: application/json' -d '{"symbol":"TCS","percent":8}'`. The bots chase the new price.
+3. Within about 30 s a trade would print more than 5% from the reference, and the engine halts the symbol before it does. `GET /v1/symbols` shows `HALTED` / `PRICE_BAND`, the ticker stream says so, the bots pull their orders, and new orders get `SYMBOL_HALTED`.
+4. 60 s later the order service resumes it, with the last trade as the new reference.
+
+Admins can halt and resume by hand: `POST /v1/admin/symbols/{symbol}/halt` and `/resume`. Halts are commands in the log, so a replay halts at exactly the same place.
 
 Earlier run with the load script: 663 orders in 25 s with the engine killed mid-load. 132 orders were queued while it was down. The rebuild took about 1 s. Afterwards nothing was pending, every invariant held, and the INFY and TCS hashes matched a clean replay exactly.
 
@@ -83,6 +103,9 @@ Load testing found and fixed these:
 | Each cancel request sent the engine another `CANCEL` command | Cancel is idempotent: only the first request writes a command |
 | 8 of 10 engine partitions failed on a cold start and stayed down | `initTransactions` timeouts retried; workers restart themselves with backoff |
 | `GET /v1/symbols` showed ₹0.00 for stocks that had never traded | `wasNull()` was checked against the wrong column |
+| Settlement and order placement deadlocked about once a second (found by the chaos test) | Settlement locks all the accounts a batch touches in one sorted statement before it starts |
+| After a halt resumed, quotes from before it traded at once and halted the symbol again | Bots cancel their orders in a halted symbol, as real market makers do |
+| After a full replay, restarts kept replaying the whole log until the next scheduled snapshot | The replayed tail counts toward the next snapshot, so the first live batch writes one |
 
 Result: at calm load, order-to-ack time fell from 3.3 s to 0.45 s, and stress throughput rose from 17–22 to 32 orders/s.
 

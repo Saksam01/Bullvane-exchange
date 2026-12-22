@@ -3,6 +3,7 @@ package dev.bullvane.bots;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
 
@@ -96,5 +97,39 @@ class StrategyTest {
         // Bought 100 at Rs 500.00 (10,000 ticks), now marked at Rs 550.00: + Rs 5,000.
         java.util.Map<String, Long> now = java.util.Map.of("INR", 1_000_000_00L - 100 * 500_00L, "INFY", 20_100L);
         assertEquals(5_000_00L, BotRunner.tradingPnl(start, now, m));
+    }
+
+    @Test
+    void botsLeaveAHaltedSymbolAlone() {
+        FakeExchange ex = new FakeExchange();
+        FakeMarket m = new FakeMarket("INFY", "TCS");
+        m.halted.add("TCS");
+        MarketMaker mm = new MarketMaker("mm", 20_000);
+        NoiseTrader noise = new NoiseTrader("noise");
+        for (int i = 0; i < 500; i++) {
+            mm.step(ex, m, rnd);
+            noise.step(ex, m, rnd);
+        }
+        assertTrue(ex.placed.stream().noneMatch(o -> o.symbol().equals("TCS")), "no orders into a halt");
+        assertTrue(ex.placed.stream().anyMatch(o -> o.symbol().equals("INFY")), "still trading the rest");
+    }
+
+    @Test
+    void botsPullTheirOrdersWhenASymbolHalts() {
+        FakeExchange ex = new FakeExchange();
+        FakeMarket m = new FakeMarket("INFY", "TCS");
+        MarketMaker mm = new MarketMaker("mm", 20_000);
+        NoiseTrader noise = new NoiseTrader("noise");
+        for (int i = 0; i < 200; i++) {
+            mm.step(ex, m, rnd);
+            noise.step(ex, m, rnd);
+        }
+        assertTrue(ex.openOrders("TCS").size() > 0, "resting orders in TCS before the halt");
+        m.halted.add("TCS");
+        for (int i = 0; i < 4; i++) {                  // the maker visits each symbol every other step
+            mm.step(ex, m, rnd);
+            noise.step(ex, m, rnd);
+        }
+        assertEquals(List.of(), ex.openOrders("TCS"), "nothing left resting in a halted symbol");
     }
 }

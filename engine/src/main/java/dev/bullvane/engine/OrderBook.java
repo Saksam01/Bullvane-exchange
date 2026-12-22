@@ -31,6 +31,7 @@ public final class OrderBook {
     private final TreeMap<Long, PriceLevel> asks = new TreeMap<>();
     private final Map<Long, Order> live = new HashMap<>();
     private long lastTradeId;
+    CircuitBreaker breaker = CircuitBreaker.disabled();
 
     // ---------------------------------------------------------------- commands
 
@@ -38,6 +39,10 @@ public final class OrderBook {
         RejectReason invalid = validate(cmd);
         if (invalid != null) {
             sink.rejected(seq, cmd.orderId(), invalid);
+            return;
+        }
+        if (breaker.halted) {
+            sink.rejected(seq, cmd.orderId(), RejectReason.SYMBOL_HALTED);
             return;
         }
         boolean market = cmd.type() == OrderType.MARKET;
@@ -54,7 +59,9 @@ public final class OrderBook {
         if (remaining == 0) {
             return;
         }
-        if (market) {
+        if (breaker.halted) {
+            sink.cancelled(seq, cmd.orderId(), remaining, CancelReason.CIRCUIT_BREAKER);
+        } else if (market) {
             sink.cancelled(seq, cmd.orderId(), remaining, CancelReason.MARKET_REMAINDER);
         } else if (cmd.tif() == TimeInForce.IOC) {
             sink.cancelled(seq, cmd.orderId(), remaining, CancelReason.IOC_REMAINDER);
@@ -106,6 +113,11 @@ public final class OrderBook {
             if (!market && !crosses(cmd.side(), limit, level.price)) {
                 break;
             }
+            if (!breaker.allows(level.price)) {
+                breaker.halted = true;
+                sink.halted(seq, HaltReason.PRICE_BAND, breaker.reference, level.price);
+                break;
+            }
             Order maker = level.head;
 
             if (maker.accountId == cmd.accountId()) {
@@ -122,6 +134,7 @@ public final class OrderBook {
             sink.trade(seq, ++lastTradeId, level.price, fill,
                     maker.id, maker.accountId, cmd.orderId(), cmd.accountId(),
                     cmd.side(), maker.remaining, remaining);
+            breaker.traded(level.price);
 
             if (maker.remaining == 0) {
                 removeResting(maker);
@@ -142,6 +155,9 @@ public final class OrderBook {
             if (!market && !crosses(side, limit, level.price)) {
                 break;
             }
+            if (!breaker.allows(level.price)) {
+                break;                      // a FOK never trips the breaker: it just can't fill out there
+            }
             for (Order o = level.head; o != null; o = o.next) {
                 if (o.accountId != accountId) {
                     total += o.remaining;
@@ -156,6 +172,60 @@ public final class OrderBook {
 
     private static boolean crosses(Side takerSide, long limit, long restingPrice) {
         return takerSide == Side.BUY ? restingPrice <= limit : restingPrice >= limit;
+    }
+
+    void halt(long seq, EventSink sink) {
+        if (!breaker.halted) {
+            breaker.halted = true;
+            sink.halted(seq, HaltReason.MANUAL, breaker.reference, 0);
+        }
+    }
+
+    void resume(long seq, long time, EventSink sink) {
+        if (breaker.halted) {
+            breaker.resume(time);
+            sink.resumed(seq, breaker.reference);
+        }
+    }
+
+    public boolean halted() {
+        return breaker.halted;
+    }
+
+    /** The price trades are currently measured against (0 until the first trade). */
+    public long referencePrice() {
+        return breaker.reference;
+    }
+
+    public long lastTradePrice() {
+        return breaker.lastTradePrice;
+    }
+
+    // ---------------------------------------------------------------- snapshots
+
+    /** Resting orders of one side in priority order, flattened as {@code [id, account, price, remaining]...}. */
+    long[] dump(Side side) {
+        long[] out = new long[4 * (int) (side == Side.BUY ? bids : asks).values().stream().mapToLong(l -> l.orderCount).sum()];
+        int i = 0;
+        for (PriceLevel level : (side == Side.BUY ? bids : asks).values()) {
+            for (Order o = level.head; o != null; o = o.next) {
+                out[i++] = o.id;
+                out[i++] = o.accountId;
+                out[i++] = o.price;
+                out[i++] = o.remaining;
+            }
+        }
+        return out;
+    }
+
+    void load(Side side, long[] orders) {
+        for (int i = 0; i < orders.length; i += 4) {
+            rest(new Order(orders[i], orders[i + 1], side, orders[i + 2], orders[i + 3]));
+        }
+    }
+
+    void lastTradeId(long id) {
+        lastTradeId = id;
     }
 
     private void rest(Order order) {
@@ -223,6 +293,7 @@ public final class OrderBook {
     public long stateHash() {
         long h = Hashing.SEED;
         h = Hashing.mix(h, lastTradeId);
+        h = breaker.hash(h);
         h = hashSide(h, bids);
         h = Hashing.mix(h, -1);
         h = hashSide(h, asks);

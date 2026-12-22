@@ -18,7 +18,18 @@ import java.util.stream.IntStream;
 /** Starts one {@link PartitionWorker} thread per partition of the command log. */
 public final class EngineService implements AutoCloseable {
 
-    public record PartitionStatus(int partition, String state, long replayedOnStart, long rebuildMillis, long restarts) {
+    /**
+     * @param bandBps          circuit breaker: trades must print within this many basis points of the reference
+     * @param bandWindowMillis how often the reference price rolls forward to the latest trade
+     * @param snapshotEvery    write a snapshot after this many applied commands per partition
+     * @param restoreFromSnapshots false to always rebuild from the full log (to check snapshots against it)
+     */
+    public record Options(int bandBps, long bandWindowMillis, int snapshotEvery, boolean restoreFromSnapshots) {
+        public static final Options DEFAULT = new Options(500, 300_000, 5_000, true);
+    }
+
+    public record PartitionStatus(int partition, String state, long replayedOnStart, long rebuildMillis, long restarts,
+                                  long restoredFromOffset, long snapshotsWritten) {
     }
 
     public record Status(List<PartitionStatus> partitions, List<SymbolStatus> symbols) {
@@ -30,7 +41,14 @@ public final class EngineService implements AutoCloseable {
     private final Map<String, SymbolStatus> symbols = new ConcurrentHashMap<>();
     private final PrometheusMeterRegistry metrics = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
 
+    private final Options options;
+
     public EngineService(String bootstrap) {
+        this(bootstrap, Options.DEFAULT);
+    }
+
+    public EngineService(String bootstrap, Options options) {
+        this.options = options;
         this.bootstrap = bootstrap;
         metrics.config().commonTags("service", "engine");
         new JvmMemoryMetrics().bindTo(metrics);
@@ -47,7 +65,7 @@ public final class EngineService implements AutoCloseable {
     public EngineService start() {
         Topics.ensure(bootstrap);
         IntStream.range(0, Topics.PARTITIONS).forEach(p -> {
-            PartitionWorker w = new PartitionWorker(p, bootstrap, symbols, metrics);
+            PartitionWorker w = new PartitionWorker(p, bootstrap, symbols, metrics, options);
             workers.add(w);
             threads.add(Thread.ofPlatform().name("engine-p" + p).start(w));
         });
@@ -58,13 +76,22 @@ public final class EngineService implements AutoCloseable {
 
     public Status status() {
         return new Status(
-                workers.stream().map(w -> new PartitionStatus(w.partition(), w.state(), w.replayed(), w.rebuildMillis(), w.restarts())).toList(),
+                workers.stream().map(w -> new PartitionStatus(w.partition(), w.state(), w.replayed(), w.rebuildMillis(), w.restarts(),
+                        w.restoredFromOffset(), w.snapshotsWritten())).toList(),
                 symbols.values().stream().sorted(Comparator.comparing(SymbolStatus::symbol)).toList());
     }
 
     /** True once every partition has finished rebuilding and is consuming live commands. */
     public boolean live() {
         return workers.stream().allMatch(w -> "LIVE".equals(w.state()));
+    }
+
+    /**
+     * Simulates a hard crash: every worker stops where it is, abandoning any open Kafka transaction. Returns
+     * at once without waiting; a new instance can be started immediately and fences whatever is left.
+     */
+    public void kill() {
+        workers.forEach(PartitionWorker::kill);
     }
 
     @Override

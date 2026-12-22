@@ -224,7 +224,7 @@ public class MarketDataHub {
         }
         u.candles().forEach((interval, candle) -> publish("candles." + s.symbol + "." + interval,
                 Messages.candle(s.symbol, interval, candle)));
-        if (!u.trades().isEmpty()) {
+        if (!u.trades().isEmpty() || u.statusChanged()) {
             publish("tickers", Messages.ticker(s.ticker()));
         }
     }

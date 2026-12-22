@@ -2,8 +2,10 @@ package dev.bullvane.oms.api;
 
 import dev.bullvane.oms.common.ApiException;
 import dev.bullvane.oms.config.BullvaneProperties;
+import dev.bullvane.oms.exchange.HaltService;
 import dev.bullvane.oms.exchange.Invariants;
 import dev.bullvane.oms.exchange.OutboxRelay;
+import java.util.Map;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -22,9 +24,11 @@ class SystemController {
     private final ObjectProvider<OutboxRelay> relay;
     private final Invariants invariants;
     private final BullvaneProperties.Exchange exchange;
+    private final HaltService halts;
     private final RestClient http = RestClient.create();
 
-    SystemController(ObjectProvider<OutboxRelay> relay, Invariants invariants, BullvaneProperties props) {
+    SystemController(ObjectProvider<OutboxRelay> relay, Invariants invariants, BullvaneProperties props, HaltService halts) {
+        this.halts = halts;
         this.relay = relay;
         this.invariants = invariants;
         this.exchange = props.exchange();
@@ -60,5 +64,18 @@ class SystemController {
         }
         local.crash(symbol.toUpperCase());
         return ResponseEntity.accepted().build();
+    }
+
+    /** Halts trading in the symbol until an admin resumes it. Sent to the engine as a sequenced command. */
+    @PostMapping("/v1/admin/symbols/{symbol}/halt")
+    ResponseEntity<Map<String, Object>> halt(@PathVariable String symbol) {
+        String s = symbol.toUpperCase();
+        return ResponseEntity.accepted().body(Map.of("symbol", s, "command", "HALT", "seq", halts.halt(s)));
+    }
+
+    @PostMapping("/v1/admin/symbols/{symbol}/resume")
+    ResponseEntity<Map<String, Object>> resume(@PathVariable String symbol) {
+        String s = symbol.toUpperCase();
+        return ResponseEntity.accepted().body(Map.of("symbol", s, "command", "RESUME", "seq", halts.resume(s)));
     }
 }

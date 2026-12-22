@@ -30,7 +30,22 @@ Prices are `long` ticks (1 tick = ₹0.05) and quantities are `long` shares, so 
 - Each side is a `TreeMap<Long, PriceLevel>`: bids descending, asks ascending. Finding the best price is O(log L) for L levels.
 - A `PriceLevel` is an intrusive doubly linked list of `Order` nodes, oldest first, with a running total for Level 2 depth.
 - A `HashMap<Long, Order>` indexes live orders, so a cancel is O(1) after the lookup.
-- `stateHash()` is a 64-bit fingerprint of every resting order in priority order plus the trade counter and last sequence. Recovery will compare it before and after a restart.
+- `stateHash()` is a 64-bit fingerprint of every resting order in priority order, the trade counter, the last sequence and the circuit breaker's state. Recovery compares it before and after a restart.
+
+## Circuit breaker
+
+A price band per symbol, checked inside the matching loop before each price level is taken:
+
+- The **reference price** is the last trade price at the start of each window (5 minutes by default). Before the first trade there is no reference and no band.
+- If the next level is more than the band (5% by default) away from the reference, the symbol **halts** before that level trades. Fills at levels inside the band stand. The rest of the incoming order is cancelled (`CIRCUIT_BREAKER`), and the engine emits `Halted(PRICE_BAND, reference, trigger price)`.
+- While halted, new orders are rejected (`SYMBOL_HALTED`). Cancels still work, so traders can pull orders.
+- `Halt` and `Resume` are commands in the log, like orders. A resume makes the last trade price the new reference. The order service sends `RESUME` after 60 s for a price-band halt; a manual halt waits for an admin.
+- Time comes from each command (its Kafka record timestamp), never from the clock, so a replay halts at exactly the same command.
+- FOK counts liquidity only inside the band, so a FOK never half-fills into a halt.
+
+## Snapshots
+
+`MatchingEngine.snapshot()` returns an `EngineSnapshot`: every resting order per side in queue order, the last sequence and trade id, the breaker's state and the state hash. `MatchingEngine.restore(snapshot, sink)` rebuilds the book and refuses the snapshot if the rebuilt book's hash differs. Queue order is kept exactly, so a restored engine produces the same events as the one that was snapshotted.
 
 ## How it is tested
 
@@ -40,8 +55,10 @@ Prices are `long` ticks (1 tick = ₹0.05) and quantities are `long` shares, so 
 | `DifferentialTest` | A naive [`ReferenceMatcher`](src/test/java/dev/bullvane/engine/ReferenceMatcher.java) (one flat list, full scan per fill, short enough to check by reading) and the real engine get the same random stream. **Every event must be identical.** 100,000 commands by default; `-Pdeep` runs 1,000,000. The stream is asserted to hit every cancel reason, rejects and cancel rejects. |
 | `InvariantPropertyTest` (jqwik, 700 random runs) | After every command the book is never crossed and its totals and index agree. Every share is accounted for: quantity = filled + cancelled + resting. Every trade is at the maker's price, within the taker's limit, between two different accounts, with correct remaining quantities. Net shares across accounts sum to zero. |
 | `ReplayTest` | The same log gives the same events and the same state hash. Feeding overlapping chunks of the log again (a consumer rewinding after a crash) emits no duplicate events and ends in the same state. Missing a single command changes the hash. |
+| `CircuitBreakerTest` (6 cases) | The band halts before an out-of-band level trades and keeps fills inside it; halted symbols reject orders but accept cancels; resume resets the reference; FOK never fills into a halt; a replay halts at the same command. |
+| `SnapshotTest` | 60,000 random commands with a 1% band, so halts happen. Snapshots taken at intervals are restored into fresh engines, which must emit identical events and reach identical hashes from there on. A tampered snapshot is refused. |
 
-Last full run: 40 tests pass, plus the 1,000,000-command differential run (477,414 trades, all identical, 2m12s, almost all of it in the slow reference).
+Last full run: 51 tests pass, plus the 1,000,000-command differential run (477,414 trades, all identical, 2m12s, almost all of it in the slow reference).
 
 ## Performance
 
@@ -68,7 +85,4 @@ java -Xms2g -Xmx2g -cp "engine/target/classes:engine/target/test-classes" dev.bu
 
 ## Not here yet (later phases)
 
-- Snapshots and recovery from snapshot + log (phase 5). `stateHash()` and replay-safe sequencing are already in place for it.
-- Circuit breakers and price bands (phase 5).
-- The Kafka consumer/producer loop that owns the engine thread, with transactional output (phase 2–3).
 - STOP and STOP_LIMIT orders.

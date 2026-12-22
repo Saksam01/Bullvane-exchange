@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import dev.bullvane.engine.CancelReason;
 import dev.bullvane.engine.EventSink;
+import dev.bullvane.engine.HaltReason;
 import dev.bullvane.engine.OrderType;
 import dev.bullvane.engine.RejectReason;
 import dev.bullvane.engine.Side;
@@ -18,7 +19,9 @@ import java.util.List;
         @JsonSubTypes.Type(value = EngineEvent.Rejected.class, name = "REJECTED"),
         @JsonSubTypes.Type(value = EngineEvent.Trade.class, name = "TRADE"),
         @JsonSubTypes.Type(value = EngineEvent.Cancelled.class, name = "CANCELLED"),
-        @JsonSubTypes.Type(value = EngineEvent.CancelRejected.class, name = "CANCEL_REJECTED")})
+        @JsonSubTypes.Type(value = EngineEvent.CancelRejected.class, name = "CANCEL_REJECTED"),
+        @JsonSubTypes.Type(value = EngineEvent.Halted.class, name = "HALTED"),
+        @JsonSubTypes.Type(value = EngineEvent.Resumed.class, name = "RESUMED")})
 public sealed interface EngineEvent {
 
     record Accepted(long orderId) implements EngineEvent {
@@ -35,6 +38,13 @@ public sealed interface EngineEvent {
     }
 
     record CancelRejected(long orderId, RejectReason reason) implements EngineEvent {
+    }
+
+    /** Trading in the symbol stopped. {@code triggerPrice} is 0 for a manual halt. */
+    record Halted(HaltReason reason, long referencePrice, long triggerPrice) implements EngineEvent {
+    }
+
+    record Resumed(long referencePrice) implements EngineEvent {
     }
 
     /** Collects the callbacks of one {@code process} call. Owned by one engine thread. */
@@ -73,6 +83,16 @@ public sealed interface EngineEvent {
         @Override
         public void cancelRejected(long seq, long orderId, RejectReason reason) {
             events.add(new CancelRejected(orderId, reason));
+        }
+
+        @Override
+        public void halted(long seq, HaltReason reason, long referencePrice, long triggerPrice) {
+            events.add(new Halted(reason, referencePrice, triggerPrice));
+        }
+
+        @Override
+        public void resumed(long seq, long referencePrice) {
+            events.add(new Resumed(referencePrice));
         }
     }
 }

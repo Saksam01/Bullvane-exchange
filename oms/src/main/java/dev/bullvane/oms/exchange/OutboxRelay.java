@@ -50,6 +50,7 @@ public class OutboxRelay implements CommandBus {
     private final JdbcClient db;
     private final Settlement settlement;
     private final long pollNanos;
+    private final BullvaneProperties.Breaker breaker;
     private final Map<String, Worker> workers = new ConcurrentHashMap<>();
     private volatile boolean running;
 
@@ -57,6 +58,7 @@ public class OutboxRelay implements CommandBus {
         this.db = db;
         this.settlement = settlement;
         this.pollNanos = props.outbox().pollIntervalMs() * 1_000_000L;
+        this.breaker = props.breaker();
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -139,14 +141,14 @@ public class OutboxRelay implements CommandBus {
         void rebuild() {
             long started = System.nanoTime();
             sink.target = EventSink.NOOP;
-            MatchingEngine fresh = new MatchingEngine(symbol, sink);
+            MatchingEngine fresh = new MatchingEngine(symbol, sink, breaker.bandBps(), breaker.windowMillis());
             long settled = settlement.appliedSeq(symbol);
             long from = 0;
             int replayed = 0;
             while (true) {
                 List<Row> rows = read(from, settled, BATCH);
                 for (Row r : rows) {
-                    fresh.process(r.seq, r.command());
+                    fresh.process(r.seq, r.time, r.command());
                     from = r.seq;
                     replayed++;
                 }
@@ -168,7 +170,7 @@ public class OutboxRelay implements CommandBus {
             for (Row r : rows) {
                 EngineEvent.Collector collector = new EngineEvent.Collector();
                 sink.target = collector;
-                e.process(r.seq, r.command());
+                e.process(r.seq, r.time, r.command());
                 sink.target = EventSink.NOOP;
                 batch.add(new Settlement.Settled(r.seq, collector.drain()));
             }
@@ -179,11 +181,12 @@ public class OutboxRelay implements CommandBus {
 
         List<Row> read(long afterSeq, long upToSeq, int limit) {
             return db.sql("""
-                            SELECT seq, command, order_id, user_id, side, tif, price_ticks, qty FROM outbox
-                            WHERE symbol = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?""")
+                            SELECT seq, command, order_id, user_id, side, tif, price_ticks, qty,
+                                   (EXTRACT(EPOCH FROM created_at) * 1000)::bigint
+                            FROM outbox WHERE symbol = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?""")
                     .params(symbol, afterSeq, upToSeq, limit)
                     .query((rs, n) -> new Row(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getLong(4),
-                            rs.getString(5), rs.getString(6), rs.getLong(7), rs.getLong(8)))
+                            rs.getString(5), rs.getString(6), rs.getLong(7), rs.getLong(8), rs.getLong(9)))
                     .list();
         }
 
@@ -197,13 +200,17 @@ public class OutboxRelay implements CommandBus {
         }
     }
 
-    private record Row(long seq, String type, long orderId, long userId, String side, String tif, long price, long qty) {
+    /** {@code time}: when the command was written to the outbox, which the engine's circuit breaker uses. */
+    private record Row(long seq, String type, long orderId, long userId, String side, String tif, long price, long qty,
+                       long time) {
         Command command() {
-            if ("CANCEL".equals(type)) {
-                return new Command.CancelOrder(orderId, userId);
-            }
-            // MARKET orders were already turned into protected IOC/FOK limits by the order service.
-            return new Command.NewOrder(orderId, userId, Side.valueOf(side), OrderType.LIMIT, TimeInForce.valueOf(tif), price, qty);
+            return switch (type) {
+                case "CANCEL" -> new Command.CancelOrder(orderId, userId);
+                case "HALT" -> new Command.Halt();
+                case "RESUME" -> new Command.Resume();
+                // MARKET orders were already turned into protected IOC/FOK limits by the order service.
+                default -> new Command.NewOrder(orderId, userId, Side.valueOf(side), OrderType.LIMIT, TimeInForce.valueOf(tif), price, qty);
+            };
         }
     }
 }

@@ -25,5 +25,7 @@ docker compose up -d        # also starts Prometheus (:9090) and Grafana (:3000)
 | Is the money right? | `oms_invariants_ok` and `oms_invariant{check}`: the 7 ledger invariants, rechecked every 15 s |
 | Did a worker crash and restart? | `engine_worker_restarts_total{partition}` |
 | Are slow WebSocket clients being handled? | `md_clients`, `md_conflations_total`, `md_disconnects_slow_total` |
+| Is a symbol halted, and why? | `oms_symbols_halted` (right now), `oms_halts_total{reason}` (`PRICE_BAND` or `MANUAL`) |
+| Are snapshots keeping recovery short? | `engine_snapshots_total{partition}`, `engine_snapshot_write_seconds` |
 
-The dashboard lives in [`grafana/dashboards/bullvane.json`](grafana/dashboards/bullvane.json). It is loaded on start, so changes go in the file, not just in the UI.
+The dashboard lives in [`grafana/dashboards/bullvane.json`](grafana/dashboards/bullvane.json). It is loaded on start, so changes go in the file, not just in the UI. Grafana is meant to re-read the file every 10 s, but through a Docker Desktop bind mount on Windows it sometimes doesn't; `docker compose restart grafana` always works.

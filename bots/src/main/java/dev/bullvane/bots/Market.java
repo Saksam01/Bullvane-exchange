@@ -16,6 +16,16 @@ public interface Market {
 
     long last(String symbol);
 
+    /** True while trading in the symbol is halted: bots leave it alone until it resumes. */
+    default boolean halted(String symbol) {
+        return false;
+    }
+
+    /** The symbols that are trading right now. */
+    default List<String> tradable() {
+        return symbols().stream().filter(s -> !halted(s)).toList();
+    }
+
     /** Mid of the book if both sides exist, else the last trade, else fair value. */
     default long mid(String symbol) {
         long b = bestBid(symbol);

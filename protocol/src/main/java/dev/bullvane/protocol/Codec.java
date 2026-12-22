@@ -24,4 +24,8 @@ public final class Codec {
     public static EventsMessage events(byte[] bytes) {
         return JSON.readValue(bytes, EventsMessage.class);
     }
+
+    public static SnapshotMessage snapshot(byte[] bytes) {
+        return JSON.readValue(bytes, SnapshotMessage.class);
+    }
 }

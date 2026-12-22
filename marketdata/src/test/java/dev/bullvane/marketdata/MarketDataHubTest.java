@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.bullvane.engine.HaltReason;
 import dev.bullvane.engine.Side;
 import dev.bullvane.protocol.EngineEvent;
 import dev.bullvane.protocol.EventsMessage;
@@ -47,6 +48,39 @@ class MarketDataHubTest {
         assertEquals(engineBids, c.bids);
         assertEquals(engineAsks, c.asks);
         assertTrue(c.trades > 0);
+    }
+
+    @Test
+    void haltsAndResumesReachTickerSubscribersAndTheSnapshot() throws Exception {
+        FakeClient c = connect(new FakeClient());
+        subscribe(c, "tickers");
+        pump(50);
+        hub.onEvents(new EventsMessage("ABC", ++seq, List.of(new EngineEvent.Halted(HaltReason.PRICE_BAND, 1_000, 1_060)), List.of()), 0);
+        settle(c);
+        JsonNode halted = lastTicker(c);
+        assertEquals("HALTED", halted.get("status").asString());
+        assertEquals("PRICE_BAND", halted.get("haltReason").asString());
+
+        FakeClient late = connect(new FakeClient());
+        subscribe(late, "tickers");
+        settle(late);
+        JsonNode snap = JSON.readTree(late.raw.stream().filter(t -> t.contains("tickers.snapshot")).findFirst().orElseThrow());
+        assertEquals("HALTED", snap.get("tickers").get(0).get("status").asString(), "a late joiner sees the halt too");
+
+        hub.onEvents(new EventsMessage("ABC", ++seq, List.of(new EngineEvent.Resumed(1_000)), List.of()), 0);
+        settle(c);
+        assertEquals("TRADING", lastTicker(c).get("status").asString());
+        assertTrue(lastTicker(c).get("haltReason").isNull());
+    }
+
+    static JsonNode lastTicker(FakeClient c) {
+        for (int i = c.raw.size() - 1; i >= 0; i--) {
+            JsonNode m = JSON.readTree(c.raw.get(i));
+            if ("ticker".equals(m.get("type").asString())) {
+                return m;
+            }
+        }
+        throw new AssertionError("no ticker received");
     }
 
     @Test

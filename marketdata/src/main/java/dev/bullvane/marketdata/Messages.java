@@ -115,6 +115,8 @@ final class Messages {
         m.put("high", t.high() == null ? null : Prices.rupees(t.high()));
         m.put("low", t.low() == null ? null : Prices.rupees(t.low()));
         m.put("volume", t.volume());
+        m.put("status", t.status());
+        m.put("haltReason", t.haltReason());
         m.put("trades", t.trades());
         return m;
     }

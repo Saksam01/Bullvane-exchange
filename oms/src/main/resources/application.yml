@@ -51,6 +51,10 @@ bullvane:
     mode: ${BULLVANE_EXCHANGE_MODE:embedded}      # embedded | kafka
     kafka-bootstrap: ${BULLVANE_KAFKA:localhost:19092}
     engine-status-url: ${BULLVANE_ENGINE_STATUS:http://localhost:8082/status}
+  breaker:
+    band-bps: 500                                 # a trade more than 5% from the reference price halts the symbol
+    window-millis: 300000                         # the reference rolls to the latest trade every 5 minutes
+    halt-seconds: 60                              # then RESUME is sent automatically (manual halts wait for an admin)
   bots:
     accounts: []                                  # e.g. mm-01, noise-01 (the dev and kafka profiles create a set)
     password: ${BULLVANE_BOT_PASSWORD:}

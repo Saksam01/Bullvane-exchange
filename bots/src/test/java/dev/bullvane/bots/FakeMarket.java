@@ -9,6 +9,7 @@ final class FakeMarket implements Market {
     final List<String> symbols;
     final Map<String, Double> fair = new HashMap<>();
     final Map<String, long[]> top = new HashMap<>();
+    final java.util.Set<String> halted = new java.util.HashSet<>();
 
     FakeMarket(String... symbols) {
         this.symbols = List.of(symbols);
@@ -39,6 +40,11 @@ final class FakeMarket implements Market {
     @Override
     public long bestAsk(String symbol) {
         return top.getOrDefault(symbol, new long[3])[1];
+    }
+
+    @Override
+    public boolean halted(String symbol) {
+        return halted.contains(symbol);
     }
 
     @Override

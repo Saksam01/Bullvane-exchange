@@ -22,4 +22,10 @@ sealed interface Event {
 
     record CancelRejected(long seq, long orderId, RejectReason reason) implements Event {
     }
+
+    record Halted(long seq, HaltReason reason, long referencePrice, long triggerPrice) implements Event {
+    }
+
+    record Resumed(long seq, long referencePrice) implements Event {
+    }
 }

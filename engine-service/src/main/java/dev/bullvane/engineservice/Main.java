@@ -24,7 +24,14 @@ public final class Main {
         String bootstrap = System.getenv().getOrDefault("BULLVANE_KAFKA", "localhost:19092");
         int port = Integer.parseInt(System.getenv().getOrDefault("STATUS_PORT", "8082"));
 
-        EngineService service = new EngineService(bootstrap).start();
+        var env = System.getenv();
+        EngineService.Options options = new EngineService.Options(
+                Integer.parseInt(env.getOrDefault("BULLVANE_BAND_BPS", "500")),
+                Long.parseLong(env.getOrDefault("BULLVANE_BAND_WINDOW_MS", "300000")),
+                Integer.parseInt(env.getOrDefault("BULLVANE_SNAPSHOT_EVERY", "5000")),
+                !"false".equals(env.get("BULLVANE_RESTORE_SNAPSHOTS")));   // false: always replay the whole log
+
+        EngineService service = new EngineService(bootstrap, options).start();
 
         HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
         http.createContext("/status", ex -> {

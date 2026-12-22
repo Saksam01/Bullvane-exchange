@@ -31,8 +31,12 @@ final class MarketView implements Market {
     private final String mdUrl;
     private final SplittableRandom rnd = new SplittableRandom();
     private final Map<String, Double> fair = new ConcurrentHashMap<>();
+    /** Until when (epoch ms) a shocked symbol's fair value is not pulled back toward the last trade. */
+    private final Map<String, Long> shockedUntil = new ConcurrentHashMap<>();
+    static final long SHOCK_MILLIS = 30_000;
     private final Map<String, long[]> top = new ConcurrentHashMap<>();      // {bid, ask, last}
     private volatile List<String> symbols = List.of();
+    private final java.util.Set<String> halted = ConcurrentHashMap.newKeySet();
     private volatile boolean running;
 
     MarketView(HttpClient http, JsonMapper json, String omsUrl, String mdUrl) {
@@ -78,7 +82,10 @@ final class MarketView implements Market {
                     move += (rnd.nextBoolean() ? 1 : -1) * (0.005 + rnd.nextDouble() * 0.01);
                 }
                 long last = top.getOrDefault(s, new long[3])[2];
-                double pull = last > 0 ? (last - f) / f * 0.02 : 0;           // stays near where the market actually trades
+                boolean shocked = System.currentTimeMillis() < shockedUntil.getOrDefault(s, 0L);
+                // Stays near where the market actually trades, except just after news: then the market has to
+                // come to the new price, not the price back to the market.
+                double pull = last > 0 && !shocked ? (last - f) / f * 0.02 : 0;
                 fair.put(s, Math.max(20, f * Math.exp(move + pull)));
             }
             sleep(250);
@@ -99,6 +106,11 @@ final class MarketView implements Market {
             }
             try {
                 for (JsonNode t : get(mdUrl + "/v1/md/tickers").get("tickers")) {
+                    if ("HALTED".equals(t.path("status").asString(""))) {
+                        halted.add(t.get("symbol").asString());
+                    } else {
+                        halted.remove(t.get("symbol").asString());
+                    }
                     if (t.path("last").isString()) {
                         long last = OmsClient.ticks(t.get("last").asString());
                         if (last <= 0) {
@@ -141,6 +153,17 @@ final class MarketView implements Market {
     @Override
     public List<String> symbols() {
         return symbols;
+    }
+
+    @Override
+    public boolean halted(String symbol) {
+        return halted.contains(symbol);
+    }
+
+    /** Demo: news hits one symbol. Its fair value jumps by {@code percent}, and the bots chase it. */
+    void shock(String symbol, double percent) {
+        fair.computeIfPresent(symbol, (s, f) -> f * (1 + percent / 100));
+        shockedUntil.put(symbol, System.currentTimeMillis() + SHOCK_MILLIS);
     }
 
     @Override

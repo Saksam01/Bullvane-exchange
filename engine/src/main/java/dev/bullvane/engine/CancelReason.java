@@ -10,5 +10,7 @@ public enum CancelReason {
     /** A FOK order could not be filled in full, so nothing was filled. */
     FOK_UNFILLED,
     /** A resting order was removed because the same account sent an order that would trade with it. */
-    SELF_TRADE
+    SELF_TRADE,
+    /** The rest of an order whose next fill would have printed outside the price band, halting the symbol. */
+    CIRCUIT_BREAKER
 }

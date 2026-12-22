@@ -2,6 +2,7 @@ package dev.bullvane.oms.exchange;
 
 import dev.bullvane.engine.CancelReason;
 import dev.bullvane.engine.EventSink;
+import dev.bullvane.engine.HaltReason;
 import dev.bullvane.engine.OrderType;
 import dev.bullvane.engine.RejectReason;
 import dev.bullvane.engine.Side;
@@ -37,5 +38,15 @@ final class SwitchSink implements EventSink {
     @Override
     public void cancelRejected(long seq, long orderId, RejectReason reason) {
         target.cancelRejected(seq, orderId, reason);
+    }
+
+    @Override
+    public void halted(long seq, HaltReason reason, long referencePrice, long triggerPrice) {
+        target.halted(seq, reason, referencePrice, triggerPrice);
+    }
+
+    @Override
+    public void resumed(long seq, long referencePrice) {
+        target.resumed(seq, referencePrice);
     }
 }

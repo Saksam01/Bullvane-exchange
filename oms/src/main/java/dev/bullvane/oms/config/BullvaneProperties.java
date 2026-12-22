@@ -12,7 +12,16 @@ public record BullvaneProperties(
         EmbeddedPostgres embeddedPostgres,
         Exchange exchange,
         Bots bots,
+        Breaker breaker,
         boolean seedDemo) {
+
+    /**
+     * Circuit breaker. {@code bandBps} and {@code windowMillis} configure the engines when they run inside
+     * this process (the engine service has its own settings). {@code haltSeconds}: how long a price-band
+     * halt lasts before this service sends RESUME.
+     */
+    public record Breaker(int bandBps, long windowMillis, int haltSeconds) {
+    }
 
     /** Trading-bot accounts to create on start (empty: none). Their password is shared with the bots service. */
     public record Bots(java.util.List<String> accounts, String password, long extraCashPaise, long sharesPerSymbol) {

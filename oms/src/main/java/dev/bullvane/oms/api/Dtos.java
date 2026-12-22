@@ -57,7 +57,9 @@ public final class Dtos {
     public record BalanceView(String asset, String available, String reserved, String total) {
     }
 
-    public record SymbolView(String symbol, String name, String refPrice, String lastPrice, String status) {
+    /** {@code haltReason} PRICE_BAND or MANUAL while halted; {@code haltedUntil} when a price-band halt ends. */
+    public record SymbolView(String symbol, String name, String refPrice, String lastPrice, String status,
+                             String haltReason, Instant haltedUntil) {
     }
 
     public record PostingView(String account, String asset, String amount) {

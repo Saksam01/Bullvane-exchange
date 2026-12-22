@@ -41,10 +41,11 @@ final class ReferenceMatcher {
             return;
         }
         lastSeq = seq;
-        if (command instanceof Command.NewOrder o) {
-            newOrder(seq, o, sink);
-        } else {
-            cancel(seq, (Command.CancelOrder) command, sink);
+        switch (command) {
+            case Command.NewOrder o -> newOrder(seq, o, sink);
+            case Command.CancelOrder c -> cancel(seq, c, sink);
+            case Command.Halt h -> throw new UnsupportedOperationException("the reference matcher has no circuit breaker");
+            case Command.Resume r -> throw new UnsupportedOperationException("the reference matcher has no circuit breaker");
         }
     }
 

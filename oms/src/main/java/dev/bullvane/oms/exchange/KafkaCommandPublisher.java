@@ -77,7 +77,7 @@ class KafkaCommandPublisher implements CommandBus {
         }
     }
 
-    private record Row(long id, CommandMessage message) {
+    private record Row(long id, CommandMessage message, long time) {
     }
 
     private void run() {
@@ -100,14 +100,15 @@ class KafkaCommandPublisher implements CommandBus {
 
     private int publishBatch(KafkaProducer<String, byte[]> producer, Map<String, Integer> partitions) {
         List<Row> rows = db.sql("""
-                        SELECT id, symbol, seq, command, order_id, user_id, side, tif, price_ticks, qty FROM outbox
-                        WHERE published_at IS NULL ORDER BY symbol, seq LIMIT 1000""")
+                        SELECT id, symbol, seq, command, order_id, user_id, side, tif, price_ticks, qty,
+                               (EXTRACT(EPOCH FROM created_at) * 1000)::bigint
+                        FROM outbox WHERE published_at IS NULL ORDER BY symbol, seq LIMIT 1000""")
                 .query((rs, n) -> {
                     String side = rs.getString(7);
                     String tif = rs.getString(8);
                     return new Row(rs.getLong(1), new CommandMessage(rs.getString(2), rs.getLong(3), rs.getString(4),
                             rs.getLong(5), rs.getLong(6), side == null ? null : Side.valueOf(side),
-                            tif == null ? null : TimeInForce.valueOf(tif), rs.getLong(9), rs.getLong(10)));
+                            tif == null ? null : TimeInForce.valueOf(tif), rs.getLong(9), rs.getLong(10)), rs.getLong(11));
                 })
                 .list();
         if (rows.isEmpty()) {
@@ -116,7 +117,9 @@ class KafkaCommandPublisher implements CommandBus {
         List<Future<RecordMetadata>> acks = new ArrayList<>(rows.size());
         for (Row r : rows) {
             CommandMessage m = r.message();
-            acks.add(producer.send(new ProducerRecord<>(Topics.COMMANDS, partitions.get(m.symbol()), m.symbol(), Codec.encode(m))));
+            // The record's timestamp is the command's time for the engine's circuit breaker: when the command
+            // was written to the outbox, so a re-publish after a crash carries the same time.
+            acks.add(producer.send(new ProducerRecord<>(Topics.COMMANDS, partitions.get(m.symbol()), r.time(), m.symbol(), Codec.encode(m))));
         }
         producer.flush();
         try {

@@ -30,7 +30,7 @@ Reading `read_committed` means a batch the engine aborted (because it crashed mi
 | `book.delta` | `{symbol, seq, changes:[["B"\|"S", price, qty]...]}`. `qty` 0 removes the level. `seq` is always the previous one + 1. |
 | `trade`, `trades.snapshot` | `{symbol, id, price, qty, side, time}`. `side` is the aggressor's. |
 | `candle`, `candles.snapshot` | `[time, open, high, low, close, volume]`. Intervals `5s`, `1m`, `5m`. |
-| `ticker`, `tickers.snapshot` | `{symbol, last, open, high, low, volume, trades}`. |
+| `ticker`, `tickers.snapshot` | `{symbol, last, open, high, low, volume, trades, status, haltReason}`. `status` is `TRADING` or `HALTED`; a ticker is sent the moment a symbol halts or resumes, not only on trades. |
 
 Prices are decimal strings (`"1561.30"`), so clients never see floating-point noise. Times are epoch milliseconds, taken from the Kafka record timestamp. The engine itself has no clock.
 
