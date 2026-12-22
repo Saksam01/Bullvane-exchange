@@ -46,7 +46,8 @@ public final class Dtos {
 
     public record OrderView(long id, String symbol, String side, String type, String tif, String price,
                             long qty, long filledQty, String avgPrice, String status, String reason,
-                            String reserved, String reserveAsset, Instant createdAt, Instant updatedAt) {
+                            String reserved, String reserveAsset, Instant createdAt, Instant updatedAt,
+                            boolean cancelRequested) {
     }
 
     public record FillView(long id, long orderId, String symbol, String side, String price, long qty,

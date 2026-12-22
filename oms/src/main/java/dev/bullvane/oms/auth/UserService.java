@@ -82,6 +82,15 @@ public class UserService {
                 .orElseThrow(() -> ApiException.notFound("User not found"));
     }
 
+    /** Extra virtual cash from the issuance account (bots get a bigger float than people). Idempotent per {@code ref}. */
+    @Transactional
+    public void mint(long userId, long paise, String ref) {
+        long issuance = accounts.platformAccount(Money.INR, AccountKind.ISSUANCE);
+        long available = accounts.userAccount(userId, Money.INR, AccountKind.AVAILABLE);
+        ledger.post("mint:" + ref, Ledger.JournalType.MINT, null, "Extra virtual cash for user " + userId,
+                Ledger.transfer(issuance, available, Money.INR, paise));
+    }
+
     /**
      * Gives a user shares from the platform's issuance account. Used to seed market-making bots
      * and the demo account; there is no public endpoint for it.

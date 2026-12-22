@@ -6,3 +6,6 @@ bullvane:
     port: 54329
     data-dir: .bullvane-pg
   seed-demo: true
+  bots:
+    accounts: [mm-01, mm-02, mm-03, noise-01, noise-02, noise-03, noise-04, noise-05, noise-06, momentum-01, momentum-02]
+    password: ${BULLVANE_BOT_PASSWORD:bots-local-only-2026}   # local development value only

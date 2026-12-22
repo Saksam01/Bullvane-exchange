@@ -1,0 +1,31 @@
+spring:
+  application:
+    name: bullvane-marketdata
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:8083}
+
+logging:
+  level:
+    org.apache.kafka: WARN
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  metrics:
+    tags:
+      service: marketdata
+
+bullvane:
+  md:
+    kafka-bootstrap: ${BULLVANE_KAFKA:localhost:19092}
+    # A client more than this many messages behind is switched to conflation: its backlog is dropped and it gets
+    # fresh snapshots once it catches up.
+    max-backlog: 1000
+    # A client that stays stuck for this long is disconnected (close code 1013, try again later).
+    stuck-timeout-ms: 10000

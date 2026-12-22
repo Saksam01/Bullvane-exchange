@@ -25,6 +25,9 @@ management:
     web:
       exposure:
         include: health,info,metrics,prometheus
+  metrics:
+    tags:
+      service: oms
 
 bullvane:
   starting-cash-paise: 100000000          # Rs 10,00,000 of virtual money per new account
@@ -48,3 +51,8 @@ bullvane:
     mode: ${BULLVANE_EXCHANGE_MODE:embedded}      # embedded | kafka
     kafka-bootstrap: ${BULLVANE_KAFKA:localhost:19092}
     engine-status-url: ${BULLVANE_ENGINE_STATUS:http://localhost:8082/status}
+  bots:
+    accounts: []                                  # e.g. mm-01, noise-01 (the dev and kafka profiles create a set)
+    password: ${BULLVANE_BOT_PASSWORD:}
+    extra-cash-paise: 900000000                   # + the normal 10 lakh = Rs 1 crore of virtual cash per bot
+    shares-per-symbol: 20000

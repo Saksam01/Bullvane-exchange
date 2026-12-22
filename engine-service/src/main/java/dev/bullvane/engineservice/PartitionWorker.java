@@ -11,7 +11,12 @@ import dev.bullvane.protocol.Codec;
 import dev.bullvane.protocol.CommandMessage;
 import dev.bullvane.protocol.EngineEvent;
 import dev.bullvane.protocol.EventsMessage;
+import dev.bullvane.protocol.Level;
 import dev.bullvane.protocol.Topics;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -66,6 +71,7 @@ final class PartitionWorker implements Runnable {
     private final TopicPartition commands;
     private final String bootstrap;
     private final Map<String, MatchingEngine> engines = new HashMap<>();
+    private final Map<String, DepthTracker> depth = new HashMap<>();
     private final SwitchSink sink = new SwitchSink();
     private final Map<String, SymbolStatus> status;
     private volatile KafkaConsumer<String, byte[]> consumer;
@@ -74,7 +80,24 @@ final class PartitionWorker implements Runnable {
     private volatile long replayed;
     private volatile long rebuildMillis;
 
-    PartitionWorker(int partition, String bootstrap, Map<String, SymbolStatus> status) {
+    private final Timer matchTimer;
+    private final Timer commitTimer;
+    private final Counter commandCounter;
+    private volatile long lag;
+    private final Counter restarts;
+
+    PartitionWorker(int partition, String bootstrap, Map<String, SymbolStatus> status, MeterRegistry metrics) {
+        String p = Integer.toString(partition);
+        // Matching takes well under a microsecond, so the histogram starts at 100 ns.
+        this.matchTimer = Timer.builder("engine.match").description("matching one command, in the engine only")
+                .tag("partition", p).publishPercentileHistogram()
+                .minimumExpectedValue(Duration.ofNanos(100)).maximumExpectedValue(Duration.ofMillis(50)).register(metrics);
+        this.commitTimer = Timer.builder("engine.txn.commit").description("send offsets + commit, per batch")
+                .tag("partition", p).publishPercentileHistogram().register(metrics);
+        this.commandCounter = metrics.counter("engine.commands", "partition", p);
+        this.restarts = metrics.counter("engine.worker.restarts", "partition", p);
+        Gauge.builder("engine.consumer.lag", this, w -> w.lag).description("commands waiting on this partition")
+                .tag("partition", p).register(metrics);
         this.partition = partition;
         this.commands = new TopicPartition(Topics.COMMANDS, partition);
         this.bootstrap = bootstrap;
@@ -82,12 +105,41 @@ final class PartitionWorker implements Runnable {
     }
 
     @Override
+    /**
+     * Supervises the partition: runs it, and if it fails for any reason other than being fenced or stopped,
+     * starts again from scratch (new clients, books rebuilt from the log) after a backoff of 1, 2, 4 ... 30 s.
+     * Rebuilding is always safe: the log is the source of truth and nothing uncommitted was ever published.
+     */
     public void run() {
+        long backoff = 1_000;
+        while (running) {
+            long started = System.currentTimeMillis();
+            runOnce();
+            if (!"FAILED".equals(state) || !running) {
+                return;                                    // stopped, or fenced: another instance owns it now
+            }
+            if (System.currentTimeMillis() - started > 60_000) {
+                backoff = 1_000;                           // it ran fine for a while: start the backoff over
+            }
+            restarts.increment();
+            log.warn("partition {}: restarting in {} ms", partition, backoff);
+            state = "RESTARTING";
+            try {
+                Thread.sleep(backoff);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            backoff = Math.min(backoff * 2, 30_000);
+        }
+    }
+
+    private void runOnce() {
         try (KafkaConsumer<String, byte[]> c = new KafkaConsumer<>(consumerProps());
              KafkaProducer<String, byte[]> producer = new KafkaProducer<>(producerProps())) {
             consumer = c;
             c.assign(List.of(commands));
-            producer.initTransactions();          // fences any older instance with the same transactional id
+            initTransactions(producer);           // fences any older instance with the same transactional id
             rebuild(c);
             state = "LIVE";
             while (running) {
@@ -95,15 +147,18 @@ final class PartitionWorker implements Runnable {
                 if (!batch.isEmpty()) {
                     processBatch(c, producer, batch);
                 }
+                lag = c.currentLag(commands).orElse(0);
             }
-        } catch (ProducerFencedException | InvalidProducerEpochException e) {
-            state = "FENCED";
-            log.warn("partition {}: fenced by a newer engine instance, stopping", partition);
         } catch (WakeupException e) {
             // stop() was called
         } catch (RuntimeException e) {
-            state = "FAILED";
-            log.error("partition {}: engine failed", partition, e);
+            if (fenced(e)) {
+                state = "FENCED";
+                log.warn("partition {}: fenced by a newer engine instance, stopping", partition);
+            } else {
+                state = "FAILED";
+                log.error("partition {}: engine failed", partition, e);
+            }
         } finally {
             if (!"FENCED".equals(state) && !"FAILED".equals(state)) {
                 state = "STOPPED";
@@ -120,19 +175,27 @@ final class PartitionWorker implements Runnable {
             for (ConsumerRecord<String, byte[]> r : batch) {
                 CommandMessage cmd = Codec.command(r.value());
                 MatchingEngine engine = engines.computeIfAbsent(cmd.symbol(), s -> new MatchingEngine(s, sink));
-                if (engine.process(cmd.seq(), cmd.toCommand())) {
+                long t0 = System.nanoTime();
+                boolean applied = engine.process(cmd.seq(), cmd.toCommand());
+                matchTimer.record(System.nanoTime() - t0, java.util.concurrent.TimeUnit.NANOSECONDS);
+                commandCounter.increment();
+                if (applied) {
+                    List<Level> book = depth.computeIfAbsent(cmd.symbol(), s -> new DepthTracker()).diff(engine.book());
                     producer.send(new ProducerRecord<>(Topics.EVENTS, partition, cmd.symbol(),
-                            Codec.encode(new EventsMessage(cmd.symbol(), cmd.seq(), collector.drain()))));
+                            Codec.encode(new EventsMessage(cmd.symbol(), cmd.seq(), collector.drain(), book))));
                 }
                 // A duplicate (seq already applied, e.g. the order service re-published after a crash) produces nothing.
             }
             sink.target = EventSink.NOOP;
+            long c0 = System.nanoTime();
             producer.sendOffsetsToTransaction(Map.of(commands, new OffsetAndMetadata(c.position(commands))), c.groupMetadata());
             producer.commitTransaction();
+            commitTimer.record(System.nanoTime() - c0, java.util.concurrent.TimeUnit.NANOSECONDS);
             publishStatus();
-        } catch (ProducerFencedException | InvalidProducerEpochException e) {
-            throw e;
         } catch (KafkaException e) {
+            if (fenced(e)) {
+                throw e;                       // a newer instance owns this partition now: stop, don't retry
+            }
             // The books are now ahead of what was committed. Abort, and rebuild from the log.
             log.warn("partition {}: transaction failed ({}), aborting and rebuilding", partition, e.toString());
             producer.abortTransaction();
@@ -140,11 +203,43 @@ final class PartitionWorker implements Runnable {
         }
     }
 
+    /**
+     * Registers the transactional id, fencing older instances. Kafka documents a timeout here as retriable:
+     * calling again continues the same attempt. A cold broker can take longer than {@code max.block.ms}.
+     */
+    private void initTransactions(KafkaProducer<String, byte[]> producer) {
+        while (true) {
+            try {
+                producer.initTransactions();
+                return;
+            } catch (org.apache.kafka.common.errors.TimeoutException e) {
+                if (!running) {
+                    throw new WakeupException();
+                }
+                log.info("partition {}: waiting for the transaction coordinator", partition);
+            }
+        }
+    }
+
+    /**
+     * True if the failure means another instance took over. The client reports this either directly or
+     * wrapped (for example "cannot execute transactional method because we are in an error state").
+     */
+    static boolean fenced(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof ProducerFencedException || t instanceof InvalidProducerEpochException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Replays commands [0, committed offset) into fresh books without producing anything. */
     private void rebuild(KafkaConsumer<String, byte[]> c) {
         state = "REBUILDING";
         long started = System.nanoTime();
         engines.clear();
+        depth.clear();
         sink.target = EventSink.NOOP;
         OffsetAndMetadata committed = c.committed(Set.of(commands)).get(commands);
         long upTo = committed == null ? 0 : committed.offset();
@@ -161,6 +256,11 @@ final class PartitionWorker implements Runnable {
             }
         }
         c.seek(commands, upTo);
+        engines.forEach((symbol, e) -> {
+            DepthTracker t = new DepthTracker();
+            t.reset(e.book());                // already published before the crash: report only what changes next
+            depth.put(symbol, t);
+        });
         replayed = count;
         rebuildMillis = (System.nanoTime() - started) / 1_000_000;
         publishStatus();
@@ -190,6 +290,10 @@ final class PartitionWorker implements Runnable {
 
     int partition() {
         return partition;
+    }
+
+    long restarts() {
+        return (long) restarts.count();
     }
 
     String state() {
@@ -225,6 +329,9 @@ final class PartitionWorker implements Runnable {
         p.put(ProducerConfig.ACKS_CONFIG, "all");
         p.put(ProducerConfig.LINGER_MS_CONFIG, "0");
         p.put(ProducerConfig.TRANSACTION_TIMEOUT_CONFIG, "10000");
+        // Blocking calls (commit, send offsets) give up after 5 s instead of 60 s. A fenced producer can otherwise
+        // sit in commitTransaction waiting on a response that never completes; this way it fails fast and stops.
+        p.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "5000");
         p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
         p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName());
         return p;

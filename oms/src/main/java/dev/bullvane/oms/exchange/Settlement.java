@@ -1,6 +1,9 @@
 package dev.bullvane.oms.exchange;
 
 import dev.bullvane.engine.Side;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import dev.bullvane.protocol.EngineEvent;
 import dev.bullvane.oms.common.Money;
 import dev.bullvane.oms.common.Retry;
@@ -10,6 +13,7 @@ import dev.bullvane.oms.ledger.Accounts;
 import dev.bullvane.oms.ledger.Ledger;
 import dev.bullvane.oms.ledger.Posting;
 import java.util.List;
+import java.util.Map;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -31,7 +35,19 @@ class Settlement {
     private final int takerBps;
     private final int makerBps;
 
-    Settlement(JdbcClient db, TransactionTemplate tx, Accounts accounts, Ledger ledger, BullvaneProperties props) {
+    private final Timer ackTimer;
+    private final Timer batchTimer;
+    private final Counter trades;
+    private final Counter commands;
+
+    Settlement(JdbcClient db, TransactionTemplate tx, Accounts accounts, Ledger ledger, BullvaneProperties props,
+               MeterRegistry metrics) {
+        // Order committed -> through outbox, log and engine -> acceptance settled. The latency a trader feels.
+        this.ackTimer = Timer.builder("oms.order.ack").description("order committed until the engine's acceptance is settled")
+                .publishPercentileHistogram().register(metrics);
+        this.batchTimer = Timer.builder("oms.settlement.batch").publishPercentileHistogram().register(metrics);
+        this.trades = metrics.counter("oms.trades");
+        this.commands = metrics.counter("oms.settlement.commands");
         this.db = db;
         this.tx = tx;
         this.accounts = accounts;
@@ -55,42 +71,70 @@ class Settlement {
      * @return how many commands were applied
      */
     int apply(String symbol, List<Settled> batch) {
-        if (batch.isEmpty()) {
+        return applyAll(Map.of(symbol, batch));
+    }
+
+    /**
+     * Settles batches for several symbols in <b>one</b> transaction: one disk flush for everything one poll
+     * of the events topic returned. Symbols are locked in name order, so two callers can never deadlock.
+     */
+    int applyAll(Map<String, List<Settled>> batches) {
+        if (batches.values().stream().allMatch(List::isEmpty)) {
             return 0;
         }
+        Timer.Sample sample = Timer.start();
         Integer applied = Retry.transient_(() -> tx.execute(status -> {
-            long settled = db.sql("SELECT applied_seq FROM settlement_progress WHERE symbol = ? FOR UPDATE")
-                    .param(symbol).query(Long.class).single();
             int n = 0;
-            long last = settled;
-            for (Settled c : batch) {
-                if (c.seq() <= settled) {
-                    continue;
-                }
-                for (EngineEvent e : c.events()) {
-                    switch (e) {
-                        case EngineEvent.Accepted a -> db.sql(
-                                        "UPDATE orders SET status = 'NEW', updated_at = now() WHERE id = ? AND status = 'PENDING_NEW'")
-                                .param(a.orderId()).update();
-                        case EngineEvent.Rejected r -> close(r.orderId(), "REJECTED", r.reason().name());
-                        case EngineEvent.Trade t -> trade(symbol, t);
-                        case EngineEvent.Cancelled x -> close(x.orderId(), "CANCELLED", x.reason().name());
-                        case EngineEvent.CancelRejected cr -> {
-                            // The order filled or was cancelled before the cancel arrived. Nothing to undo.
-                        }
-                    }
-                }
-                last = c.seq();
-                n++;
-            }
-            if (n > 0) {
-                db.sql("UPDATE settlement_progress SET applied_seq = ? WHERE symbol = ?").params(last, symbol).update();
-                db.sql("UPDATE outbox SET published_at = now() WHERE symbol = ? AND seq > ? AND seq <= ?")
-                        .params(symbol, settled, last).update();
+            for (Map.Entry<String, List<Settled>> e : new java.util.TreeMap<>(batches).entrySet()) {
+                n += applyIn(e.getKey(), e.getValue());
             }
             return n;
         }));
+        sample.stop(batchTimer);
+        commands.increment(applied == null ? 0 : applied);
         return applied == null ? 0 : applied;
+    }
+
+    /** Applies one symbol's batch inside the caller's transaction. */
+    private int applyIn(String symbol, List<Settled> batch) {
+        if (batch.isEmpty()) {
+            return 0;
+        }
+        long settled = db.sql("SELECT applied_seq FROM settlement_progress WHERE symbol = ? FOR UPDATE")
+                .param(symbol).query(Long.class).single();
+        int n = 0;
+        long last = settled;
+        for (Settled c : batch) {
+            if (c.seq() <= settled) {
+                continue;
+            }
+            for (EngineEvent e : c.events()) {
+                switch (e) {
+                    case EngineEvent.Accepted a -> db.sql("""
+                                    UPDATE orders SET status = 'NEW', updated_at = now() WHERE id = ? AND status = 'PENDING_NEW'
+                                    RETURNING (EXTRACT(EPOCH FROM clock_timestamp() - created_at) * 1000000)::bigint""")
+                            .param(a.orderId()).query(Long.class).optional()
+                            .ifPresent(micros -> ackTimer.record(micros, java.util.concurrent.TimeUnit.MICROSECONDS));
+                    case EngineEvent.Rejected r -> close(r.orderId(), "REJECTED", r.reason().name());
+                    case EngineEvent.Trade t -> {
+                        trade(symbol, t);
+                        trades.increment();
+                    }
+                    case EngineEvent.Cancelled x -> close(x.orderId(), "CANCELLED", x.reason().name());
+                    case EngineEvent.CancelRejected cr -> {
+                        // The order filled or was cancelled before the cancel arrived. Nothing to undo.
+                    }
+                }
+            }
+            last = c.seq();
+            n++;
+        }
+        if (n > 0) {
+            db.sql("UPDATE settlement_progress SET applied_seq = ? WHERE symbol = ?").params(last, symbol).update();
+            db.sql("UPDATE outbox SET published_at = now() WHERE symbol = ? AND seq > ? AND seq <= ?")
+                    .params(symbol, settled, last).update();
+        }
+        return n;
     }
 
     private void trade(String symbol, EngineEvent.Trade t) {

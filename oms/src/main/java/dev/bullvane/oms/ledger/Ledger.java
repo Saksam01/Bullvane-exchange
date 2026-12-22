@@ -61,14 +61,25 @@ public class Ledger {
         if (journalId == null) {
             return false;
         }
-        // Accounts are always updated in ascending id order, so concurrent transactions lock rows
-        // in the same order and cannot deadlock on each other.
-        for (Posting p : byAccount.values()) {
-            db.sql("UPDATE accounts SET balance = balance + ? WHERE id = ?").params(p.amount(), p.accountId()).update();
-            db.sql("INSERT INTO postings (journal_id, account_id, asset, amount) VALUES (?, ?, ?, ?)")
-                    .params(journalId, p.accountId(), p.asset(), p.amount())
-                    .update();
+        // Three statements whatever the number of accounts (a trade touches up to eight): each statement is a
+        // round trip, and row locks are held until commit, so fewer round trips means shorter lock waits for
+        // everyone else. Accounts are locked in ascending id order first, so concurrent transactions take
+        // row locks in the same order and cannot deadlock on each other.
+        Long[] ids = byAccount.keySet().toArray(Long[]::new);
+        Long[] amounts = byAccount.values().stream().map(Posting::amount).toArray(Long[]::new);
+        String[] assets = byAccount.values().stream().map(Posting::asset).toArray(String[]::new);
+        db.sql("SELECT id FROM accounts WHERE id = ANY(?::bigint[]) ORDER BY id FOR UPDATE").param(ids).query(Long.class).list();
+        int updated = db.sql("""
+                        UPDATE accounts a SET balance = a.balance + v.amount
+                        FROM unnest(?::bigint[], ?::bigint[]) AS v(id, amount) WHERE a.id = v.id""")
+                .params(ids, amounts).update();
+        if (updated != ids.length) {
+            throw new IllegalStateException("journal " + eventRef + ": " + (ids.length - updated) + " account(s) missing");
         }
+        db.sql("""
+                        INSERT INTO postings (journal_id, account_id, asset, amount)
+                        SELECT ?, v.id, v.asset, v.amount FROM unnest(?::bigint[], ?::text[], ?::bigint[]) AS v(id, asset, amount)""")
+                .params(journalId, ids, assets, amounts).update();
         return true;
     }
 

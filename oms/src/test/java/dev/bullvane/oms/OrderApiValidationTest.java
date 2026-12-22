@@ -1,6 +1,7 @@
 package dev.bullvane.oms;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
 import java.util.ArrayList;
@@ -117,6 +118,20 @@ class OrderApiValidationTest extends IntegrationTest {
         assertEquals(401, mvc.perform(get("/v1/balances").header("Authorization", "Bearer not-a-jwt"))
                 .andReturn().getResponse().getStatus());
         assertEquals(200, mvc.perform(get("/v1/symbols")).andReturn().getResponse().getStatus(), "symbols are public");
+    }
+
+    @Test
+    void aSymbolThatNeverTradedHasNoLastPrice() throws Exception {
+        db.sql("UPDATE symbols SET last_price_ticks = NULL WHERE symbol = 'WIPRO'").update();
+        db.sql("UPDATE symbols SET last_price_ticks = 31227 WHERE symbol = 'INFY'").update();
+        JsonNode symbols = call(get("/v1/symbols"), 200);
+        for (JsonNode s : symbols) {
+            switch (s.get("symbol").asString()) {
+                case "WIPRO" -> assertTrue(s.get("lastPrice").isNull(), "not \"0.00\": " + s);
+                case "INFY" -> assertEquals("1561.35", s.get("lastPrice").asString());
+                default -> { }
+            }
+        }
     }
 
     @Test

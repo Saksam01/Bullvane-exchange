@@ -11,7 +11,7 @@ public final class OrderViews {
 
     public static final String COLUMNS = """
             id, symbol, side, type, tif, price_ticks, qty, filled_qty, notional, status, reason,
-            reserved, reserve_asset, created_at, updated_at""";
+            reserved, reserve_asset, created_at, updated_at, cancel_requested_at""";
 
     public static final RowMapper<OrderView> MAPPER = OrderViews::map;
 
@@ -30,6 +30,7 @@ public final class OrderViews {
                 Money.averagePrice(rs.getLong("notional"), rs.getLong("filled_qty")),
                 rs.getString("status"), rs.getString("reason"),
                 Money.INR.equals(asset) ? Money.paiseToRupees(reserved) : Long.toString(reserved), asset,
-                rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("updated_at").toInstant());
+                rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("updated_at").toInstant(),
+                rs.getTimestamp("cancel_requested_at") != null);
     }
 }

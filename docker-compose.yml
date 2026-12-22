@@ -1,4 +1,5 @@
-# Local infrastructure for Bullvane: PostgreSQL (ledger) and Redpanda (Kafka-compatible command and event log).
+# Local infrastructure for Bullvane: PostgreSQL (ledger), Redpanda (Kafka-compatible command and event log),
+# Prometheus (metrics) and Grafana (dashboards: http://localhost:3000).
 #   docker compose up -d
 # The order service and the engine service run on the host and connect to localhost:5432 and localhost:19092.
 
@@ -42,6 +43,39 @@ services:
       timeout: 5s
       retries: 30
 
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # the services run on the host
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}    # local development only
+      GF_AUTH_ANONYMOUS_ENABLED: "true"                               # read-only dashboards without logging in
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_DEFAULT_THEME: dark
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/bullvane.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
 volumes:
   pg-data:
   redpanda-data:
+  prometheus-data:
+  grafana-data:

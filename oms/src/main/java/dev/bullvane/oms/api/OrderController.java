@@ -53,7 +53,8 @@ class OrderController {
     @GetMapping("/v1/orders")
     List<OrderView> list(@AuthenticationPrincipal Jwt jwt,
                          @RequestParam(defaultValue = "false") boolean open,
+                         @RequestParam(required = false) String symbol,
                          @RequestParam(defaultValue = "100") int limit) {
-        return orders.list(CurrentUser.id(jwt), open, Math.clamp(limit, 1, 500));
+        return orders.list(CurrentUser.id(jwt), open, symbol, Math.clamp(limit, 1, 500));
     }
 }

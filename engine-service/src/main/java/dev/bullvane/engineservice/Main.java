@@ -35,8 +35,16 @@ public final class Main {
                 out.write(body);
             }
         });
+        http.createContext("/metrics", ex -> {
+            byte[] body = service.scrape().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+            ex.sendResponseHeaders(200, body.length);
+            try (OutputStream out = ex.getResponseBody()) {
+                out.write(body);
+            }
+        });
         http.start();
-        log.info("Engine service running against {}; status on http://localhost:{}/status", bootstrap, port);
+        log.info("Engine service running against {}; status on http://localhost:{}/status, metrics on /metrics", bootstrap, port);
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             http.stop(0);

@@ -1,0 +1,28 @@
+spring:
+  application:
+    name: bullvane-bots
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:8084}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  metrics:
+    tags:
+      service: bots
+
+bullvane:
+  bots:
+    oms-url: ${BULLVANE_OMS:http://localhost:8081}
+    md-url: ${BULLVANE_MD:http://localhost:8083}
+    password: ${BULLVANE_BOT_PASSWORD:bots-local-only-2026}   # must match the order service's; local value only
+    level: ${BULLVANE_BOT_LEVEL:CALM}                          # OFF | CALM | BUSY | STRESS
+    market-makers: [mm-01, mm-02, mm-03]
+    noise: [noise-01, noise-02, noise-03, noise-04, noise-05, noise-06]
+    momentum: [momentum-01, momentum-02]

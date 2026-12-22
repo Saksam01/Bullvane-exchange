@@ -78,6 +78,30 @@ class OrderLifecycleTest extends IntegrationTest {
     }
 
     @Test
+    void repeatedCancelRequestsSendTheEngineOneCommand() throws Exception {
+        Trader bob = signup();
+        long id = limit(bob, "INFY", "BUY", "1500.00", 5).get("id").asLong();
+
+        assertTrue(cancel(bob, id).get("cancelRequested").asBoolean());
+        // Retries or double clicks. The engine may answer in between, so each one either finds the cancel
+        // already on its way (202, nothing new sent) or the order already cancelled (422). Never a new command.
+        for (int i = 0; i < 5; i++) {
+            org.springframework.test.web.servlet.MvcResult r = mvc.perform(org.springframework.test.web.servlet.request
+                    .MockMvcRequestBuilders.delete("/v1/orders/" + id).header("Authorization", "Bearer " + bob.token())).andReturn();
+            int status = r.getResponse().getStatus();
+            assertTrue(status == 202 || status == 422, "status " + status);
+        }
+        assertEquals(1, db.sql("SELECT COUNT(*) FROM outbox WHERE order_id = ? AND command = 'CANCEL'")
+                .param(id).query(Long.class).single(), "one CANCEL command, however often it was asked");
+
+        awaitSettled();
+        assertEquals("CANCELLED", getAs(bob, "/v1/orders/" + id).get("status").asString());
+        JsonNode late = call(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .delete("/v1/orders/" + id).header("Authorization", "Bearer " + bob.token()), 422);
+        assertEquals("ORDER_NOT_OPEN", late.at("/error/code").asString(), "once cancelled it is no longer open");
+    }
+
+    @Test
     void aMarketOrderTakesWhatIsThereAndCancelsTheRest() {
         Trader alice = signupWithShares("RELIANCE", 50);
         Trader bob = signup();

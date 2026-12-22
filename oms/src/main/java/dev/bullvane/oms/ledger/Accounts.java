@@ -1,14 +1,27 @@
 package dev.bullvane.oms.ledger;
 
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-/** Finds ledger accounts, creating them on first use. */
+/**
+ * Finds ledger accounts, creating them on first use. An account's id never changes and accounts are never
+ * deleted, so ids are cached: settling one trade looks up to eight of them, and each lookup would otherwise
+ * be a database round trip made while holding row locks. An id is cached only once the transaction that saw
+ * it has committed, so an account created by a transaction that then rolled back is never cached.
+ */
 @Repository
 public class Accounts {
 
+    private record Key(Long owner, String asset, AccountKind kind) {
+    }
+
     private final JdbcClient db;
+    private final Map<Key, Long> ids = new ConcurrentHashMap<>();
 
     public Accounts(JdbcClient db) {
         this.db = db;
@@ -24,14 +37,28 @@ public class Accounts {
     }
 
     private long getOrCreate(Long owner, String asset, AccountKind kind) {
-        Optional<Long> existing = find(owner, asset, kind);
-        if (existing.isPresent()) {
-            return existing.get();
+        Key key = new Key(owner, asset, kind);
+        Long cached = ids.get(key);
+        if (cached != null) {
+            return cached;
         }
-        db.sql("INSERT INTO accounts (owner_id, asset, kind) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
-                .params(owner, asset, kind.name())
-                .update();
-        return find(owner, asset, kind).orElseThrow();
+        long id = find(owner, asset, kind).orElseGet(() -> {
+            db.sql("INSERT INTO accounts (owner_id, asset, kind) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+                    .params(owner, asset, kind.name())
+                    .update();
+            return find(owner, asset, kind).orElseThrow();
+        });
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    ids.put(key, id);
+                }
+            });
+        } else {
+            ids.put(key, id);                              // auto-commit: the row is already committed
+        }
+        return id;
     }
 
     private Optional<Long> find(Long owner, String asset, AccountKind kind) {

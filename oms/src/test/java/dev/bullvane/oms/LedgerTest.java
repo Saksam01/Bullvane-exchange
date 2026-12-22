@@ -1,6 +1,8 @@
 package dev.bullvane.oms;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -23,6 +25,20 @@ class LedgerTest extends IntegrationTest {
     Accounts accounts;
     @Autowired
     TransactionTemplate tx;
+
+    @Test
+    void anAccountCreatedInARolledBackTransactionIsNotRemembered() {
+        Trader t = signup();
+        long[] seen = new long[1];
+        tx.executeWithoutResult(s -> {
+            seen[0] = accounts.userAccount(t.id(), "WIPRO", AccountKind.RESERVED);  // created here...
+            s.setRollbackOnly();                                                     // ...then rolled back
+        });
+        long id = accounts.userAccount(t.id(), "WIPRO", AccountKind.RESERVED);
+        assertNotEquals(seen[0], id, "a fresh account, not the rolled-back id");
+        assertEquals(1L, db.sql("SELECT COUNT(*) FROM accounts WHERE id = ?").param(id).query(Long.class).single());
+        assertEquals(id, accounts.userAccount(t.id(), "WIPRO", AccountKind.RESERVED), "stable once committed");
+    }
 
     @Test
     void anUnbalancedJournalIsRefusedByTheApplication() {

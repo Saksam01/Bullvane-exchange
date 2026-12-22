@@ -39,8 +39,9 @@ Fees: taker 3 bps, maker 1 bp, rounded down so partial fills never cost more tha
 |---|---|
 | Journals always balance | Checked in `Ledger.post`, and again by a deferred constraint trigger in PostgreSQL at commit, so even raw SQL can't commit an unbalanced journal. |
 | No overdraft | `CHECK (balance >= 0 OR kind = 'ISSUANCE')` on every account. Order placement locks the balance row before checking it. |
-| No double spend under concurrency | Balance rows locked `FOR UPDATE`, always in ascending id order to avoid deadlocks; transactions retried on deadlock or serialization failure. |
+| No double spend under concurrency | Balance rows locked `FOR UPDATE`, always in ascending id order to avoid deadlocks; transactions retried on deadlock or serialization failure. A posting is 3 statements whatever its size (lock, update and insert over `unnest` arrays), so locks are held briefly. |
 | Idempotent orders | `Idempotency-Key` is claimed by an insert at the start of the transaction. A concurrent duplicate blocks on the unique index, then returns the stored response. Business rejections (insufficient funds) are stored too, so a retry gets the same 422. A key reused with a different body is rejected. |
+| Idempotent cancels | The first cancel request marks the order (`cancel_requested_at`, set by a conditional `UPDATE`) and writes one `CANCEL` command. Later requests return the order unchanged, so retries and double clicks can't flood the engine. |
 | No dual write | The order, its reservation and the engine command commit in one transaction (transactional outbox). |
 | Commands in order | The per-symbol sequence row stays locked until commit, so sequence numbers commit in order. |
 | Settled exactly once | Settlement records the last settled sequence in the same transaction as its effects and skips anything at or below it. Journals have a unique `event_ref` as a second guard. |
@@ -56,23 +57,39 @@ Fees: taker 3 bps, maker 1 bp, rounded down so partial fills never cost more tha
 | POST | `/v1/auth/refresh`, `/v1/auth/logout` | Refresh tokens are single use and stored hashed. Reusing a rotated token revokes all of the user's sessions. |
 | GET | `/v1/me`, `/v1/balances`, `/v1/fills`, `/v1/ledger` | The ledger view shows each journal entry with all its postings. |
 | POST | `/v1/orders` | Header `Idempotency-Key` required. Body: `symbol`, `side`, `type` (LIMIT/MARKET), `tif` (GTC/IOC/FOK), `price` (LIMIT), `qty`. MARKET orders become protected IOC/FOK limits 5% through the reference price. |
-| GET | `/v1/orders`, `/v1/orders?open=true`, `/v1/orders/{id}` | |
-| DELETE | `/v1/orders/{id}` | 202: the engine decides; the order may fill first. |
-| GET | `/v1/symbols`, `/v1/system/engines`, `/v1/system/invariants` | Symbols are public. |
+| GET | `/v1/orders`, `/v1/orders?open=true&symbol=INFY`, `/v1/orders/{id}` | Each order includes `cancelRequested`. |
+| DELETE | `/v1/orders/{id}` | 202: the engine decides; the order may fill first. Idempotent. |
+| GET | `/v1/symbols`, `/v1/system/engines`, `/v1/system/invariants` | Symbols are public. `lastPrice` is `null` until a symbol first trades. |
 
 Errors are always `{"error":{"code","message"}}` with stable codes such as `INSUFFICIENT_FUNDS`, `PRICE_OUTSIDE_BAND`, `IDEMPOTENCY_KEY_REUSED`.
 
 ## Tests
 
-23 integration tests run the real service (HTTP layer, security, JWTs) against a real embedded PostgreSQL, and every test ends by checking all seven invariants.
+29 integration tests run the real service (HTTP layer, security, JWTs) against a real embedded PostgreSQL, and every test ends by checking all seven invariants.
 
-- **OrderLifecycleTest**: a crossing order settles to the paisa (trade at the maker's price, fees, price improvement refunded); cancels release reservations; market orders; sweeps; users can't see or cancel each other's orders.
+- **OrderLifecycleTest**: a crossing order settles to the paisa (trade at the maker's price, fees, price improvement refunded); cancels release reservations; repeated cancels send one command; market orders; sweeps; users can't see or cancel each other's orders.
 - **OrderApiValidationTest**: idempotent retries, including 16 concurrent requests with one key producing exactly one order and one reservation; key reuse; risk rejections; auth; refresh-token rotation and theft detection.
-- **LedgerTest**: unbalanced journals are refused by the app and by the database; balances can't go negative; double posting is a no-op.
+- **LedgerTest**: unbalanced journals are refused by the app and by the database; balances can't go negative; double posting is a no-op; an account created in a rolled-back transaction is never cached.
 - **ConservationTest**: 12 traders on 12 threads send about 1,400 random limit, market, IOC and FOK orders and cancels on two symbols while the engines match and settle. Afterwards every invariant holds and each engine's resting orders equal the database's open orders.
 - **RecoveryTest**: kill an engine mid-session; the rebuilt book has the same state hash, and an order resting before the crash still fills afterwards.
 
 On this laptop (Windows, data on a laptop disk) the conservation run places about 120 orders per second through the full transactional path; settlement keeps up thanks to group commit. Placement is bound by one durable commit per order, which is the point of an acknowledged order.
+
+## Settlement under load
+
+In Kafka mode, settlement reads the events topic and applies at most 100 commands per transaction. That's few enough that the account rows it locks are released quickly (orders being placed wait on those same rows), and many enough that one commit covers many commands. Account ids are cached in memory, but only after the transaction that saw them has committed. Load-test numbers and the remaining bottleneck are in the [root README](../README.md#performance-on-this-laptop).
+
+## Metrics and bots
+
+`/actuator/prometheus` serves these metrics:
+- `oms_order_place_seconds`: the API transaction.
+- `oms_order_ack_seconds`: from order committed until the engine's acceptance is settled.
+- `oms_orders_total{result}` and `oms_trades_total`.
+- `oms_settlement_batch_seconds`.
+- `oms_outbox_unpublished` and `oms_settlement_behind`.
+- `oms_invariants_ok`: rechecked every 15 s.
+
+On start, the order service creates the trading-bot accounts listed in `bullvane.bots.accounts` (see [bots](../bots/README.md)).
 
 ## Running
 

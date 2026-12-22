@@ -17,6 +17,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -53,9 +55,14 @@ public class OrderService {
     private final CommandBus relay;
     private final BullvaneProperties.Risk risk;
     private final int takerBps;
+    private final MeterRegistry metrics;
+    private final Timer placeTimer;
 
     public OrderService(JdbcClient db, TransactionTemplate tx, Accounts accounts, Ledger ledger, JsonMapper json,
-                        CommandBus relay, BullvaneProperties props) {
+                        CommandBus relay, BullvaneProperties props, MeterRegistry metrics) {
+        this.metrics = metrics;
+        this.placeTimer = Timer.builder("oms.order.place").description("POST /v1/orders, whole transaction")
+                .publishPercentileHistogram().register(metrics);
         this.db = db;
         this.tx = tx;
         this.accounts = accounts;
@@ -71,7 +78,11 @@ public class OrderService {
             throw ApiException.badRequest("IDEMPOTENCY_KEY_REQUIRED", "Send an Idempotency-Key header of 1 to 64 characters");
         }
         String requestHash = sha256(json.writeValueAsString(request));
-        return Retry.transient_(() -> tx.execute(status -> placeInTransaction(userId, idempotencyKey, requestHash, request)));
+        Timer.Sample sample = Timer.start(metrics);
+        Result r = Retry.transient_(() -> tx.execute(status -> placeInTransaction(userId, idempotencyKey, requestHash, request)));
+        sample.stop(placeTimer);
+        metrics.counter("oms.orders", "result", r.status() == 201 ? "accepted" : resultCode(r.body())).increment();
+        return r;
     }
 
     private Result placeInTransaction(long userId, String key, String requestHash, PlaceOrderRequest req) {
@@ -193,11 +204,23 @@ public class OrderService {
         return order;
     }
 
-    /** Requests a cancel. The engine decides: the order may already be filled. */
+    /**
+     * Requests a cancel. The engine decides: the order may already be filled. Idempotent: only the first
+     * request for an order sends a CANCEL command (the conditional UPDATE makes that atomic); later ones
+     * return the order as it is.
+     */
     public OrderView cancel(long userId, long orderId) {
         return Retry.transient_(() -> tx.execute(status -> {
+            int marked = db.sql("""
+                            UPDATE orders SET cancel_requested_at = now(), updated_at = now()
+                            WHERE id = ? AND user_id = ? AND cancel_requested_at IS NULL
+                              AND status IN ('PENDING_NEW', 'NEW', 'PARTIALLY_FILLED')""")
+                    .params(orderId, userId).update();
             OrderView order = get(userId, orderId);
-            if (!List.of("PENDING_NEW", "NEW", "PARTIALLY_FILLED").contains(order.status())) {
+            if (marked == 0) {
+                if (order.cancelRequested() && OPEN.contains(order.status())) {
+                    return order;                          // already on its way to the engine
+                }
                 throw ApiException.unprocessable("ORDER_NOT_OPEN", "Order " + orderId + " is " + order.status());
             }
             long seq = nextSeq(order.symbol());
@@ -209,6 +232,8 @@ public class OrderService {
         }));
     }
 
+    private static final List<String> OPEN = List.of("PENDING_NEW", "NEW", "PARTIALLY_FILLED");
+
     public OrderView get(long userId, long orderId) {
         return db.sql("SELECT " + OrderViews.COLUMNS + " FROM orders WHERE id = ? AND user_id = ?")
                 .params(orderId, userId)
@@ -217,10 +242,16 @@ public class OrderService {
                 .orElseThrow(() -> ApiException.notFound("Order " + orderId + " not found"));
     }
 
-    public List<OrderView> list(long userId, boolean openOnly, int limit) {
-        String where = openOnly ? " AND status IN ('PENDING_NEW', 'NEW', 'PARTIALLY_FILLED')" : "";
+    public List<OrderView> list(long userId, boolean openOnly, String symbol, int limit) {
+        String where = (openOnly ? " AND status IN ('PENDING_NEW', 'NEW', 'PARTIALLY_FILLED')" : "")
+                + (symbol == null ? "" : " AND symbol = ?");
+        List<Object> params = new java.util.ArrayList<>(List.of(userId));
+        if (symbol != null) {
+            params.add(symbol.toUpperCase(Locale.ROOT));
+        }
+        params.add(limit);
         return db.sql("SELECT " + OrderViews.COLUMNS + " FROM orders WHERE user_id = ?" + where + " ORDER BY id DESC LIMIT ?")
-                .params(userId, limit)
+                .params(params)
                 .query(OrderViews.MAPPER)
                 .list();
     }
@@ -252,6 +283,11 @@ public class OrderService {
                 relay.wake();
             }
         });
+    }
+
+    private static String resultCode(String body) {
+        int i = body.indexOf("\"code\":\"");
+        return i < 0 ? "other" : body.substring(i + 8, body.indexOf('"', i + 8));
     }
 
     private static long ceilDiv(long a, long b) {

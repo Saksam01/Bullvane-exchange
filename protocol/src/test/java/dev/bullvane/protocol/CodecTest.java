@@ -24,7 +24,8 @@ class CodecTest {
                 new EngineEvent.Trade(1, 31226, 10, 5, 2, 7, 3, Side.BUY),
                 new EngineEvent.Cancelled(7, 4, CancelReason.IOC_REMAINDER),
                 new EngineEvent.Rejected(8, RejectReason.DUPLICATE_ORDER_ID),
-                new EngineEvent.CancelRejected(9, RejectReason.UNKNOWN_ORDER)));
+                new EngineEvent.CancelRejected(9, RejectReason.UNKNOWN_ORDER)),
+                List.of(new Level(Side.BUY, 31220, 50), new Level(Side.SELL, 31226, 0)));
         assertEquals(m, Codec.events(Codec.encode(m)));
     }
 }

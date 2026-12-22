@@ -11,7 +11,15 @@ public record BullvaneProperties(
         Outbox outbox,
         EmbeddedPostgres embeddedPostgres,
         Exchange exchange,
+        Bots bots,
         boolean seedDemo) {
+
+    /** Trading-bot accounts to create on start (empty: none). Their password is shared with the bots service. */
+    public record Bots(java.util.List<String> accounts, String password, long extraCashPaise, long sharesPerSymbol) {
+        public Bots {
+            accounts = accounts == null ? java.util.List.of() : accounts;
+        }
+    }
 
     /**
      * {@code embedded}: engines run inside this process, fed straight from the outbox (no Kafka needed).

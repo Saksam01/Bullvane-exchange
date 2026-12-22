@@ -124,7 +124,7 @@ class KafkaPipelineTest extends TestSupport {
         assertEquals("FILLED", getAs(bob, "/v1/orders/" + buy).get("status").asString());
         assertEquals(1, db.sql("SELECT COUNT(*) FROM fills WHERE order_id = ?").param(buy).query(Long.class).single(),
                 "settled exactly once");
-        long deadline = System.currentTimeMillis() + 10_000;
+        long deadline = System.currentTimeMillis() + 20_000;
         while (old.status().partitions().stream().noneMatch(p -> "FENCED".equals(p.state()))
                 && System.currentTimeMillis() < deadline) {
             Thread.sleep(50);

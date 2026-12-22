@@ -39,6 +39,8 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "bullvane.exchange.mode", havingValue = "kafka")
 class KafkaSettlementConsumer {
 
+    static final int CHUNK = 100;
+
     private static final Logger log = LoggerFactory.getLogger(KafkaSettlementConsumer.class);
 
     private final Settlement settlement;
@@ -81,13 +83,23 @@ class KafkaSettlementConsumer {
                     continue;
                 }
                 try {
-                    // Records of one symbol are on one partition, so they arrive in sequence order.
-                    Map<String, List<Settlement.Settled>> bySymbol = new LinkedHashMap<>();
+                    // Records of one symbol are on one partition, so they arrive in sequence order. Settle in
+                    // transactions of at most CHUNK commands: few enough that the account rows they lock are
+                    // released quickly (orders being placed wait on those same rows), many enough that one
+                    // commit covers many commands. A crash between chunks is safe: settlement skips anything
+                    // at or below each symbol's applied sequence.
+                    Map<String, List<Settlement.Settled>> chunk = new LinkedHashMap<>();
+                    int inChunk = 0;
                     for (ConsumerRecord<String, byte[]> r : records) {
                         EventsMessage m = Codec.events(r.value());
-                        bySymbol.computeIfAbsent(m.symbol(), s -> new ArrayList<>()).add(new Settlement.Settled(m.seq(), m.events()));
+                        chunk.computeIfAbsent(m.symbol(), s -> new ArrayList<>()).add(new Settlement.Settled(m.seq(), m.events()));
+                        if (++inChunk == CHUNK) {
+                            settlement.applyAll(chunk);
+                            chunk = new LinkedHashMap<>();
+                            inChunk = 0;
+                        }
                     }
-                    bySymbol.forEach(settlement::apply);
+                    settlement.applyAll(chunk);
                     c.commitSync();
                 } catch (RuntimeException e) {
                     if (e instanceof WakeupException) {

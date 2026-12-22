@@ -35,8 +35,9 @@ class AccountController {
         return db.sql("SELECT symbol, name, ref_price_ticks, last_price_ticks, status FROM symbols ORDER BY symbol")
                 .query((rs, n) -> {
                     long last = rs.getLong(4);
+                    boolean traded = !rs.wasNull();        // wasNull() refers to the column read just before it
                     return new SymbolView(rs.getString(1), rs.getString(2), Money.ticksToRupees(rs.getLong(3)),
-                            rs.wasNull() ? null : Money.ticksToRupees(last), rs.getString(5));
+                            traded ? Money.ticksToRupees(last) : null, rs.getString(5));
                 })
                 .list();
     }
