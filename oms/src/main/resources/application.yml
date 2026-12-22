@@ -1,0 +1,50 @@
+spring:
+  application:
+    name: bullvane-oms
+  datasource:
+    url: ${BULLVANE_DB_URL:jdbc:postgresql://localhost:5432/bullvane}
+    username: ${BULLVANE_DB_USER:bullvane}
+    password: ${BULLVANE_DB_PASSWORD:bullvane}
+    hikari:
+      maximum-pool-size: 20
+  flyway:
+    locations: classpath:db/migration
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${PORT:8081}
+
+logging:
+  level:
+    org.apache.kafka: WARN
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+
+bullvane:
+  starting-cash-paise: 100000000          # Rs 10,00,000 of virtual money per new account
+  fees:
+    taker-bps: 3
+    maker-bps: 1
+  risk:
+    price-band-bps: 1000                  # limit orders within +/-10% of the reference price
+    market-protection-bps: 500            # MARKET orders become IOC limits 5% through the reference
+    max-order-value-paise: 5000000000     # Rs 5,00,00,000
+  jwt:
+    issuer: bullvane
+    access-token-minutes: 15
+    refresh-token-days: 7
+    # PEM-encoded RSA keys. Leave empty in development: a key pair is generated at startup.
+    private-key: ${BULLVANE_JWT_PRIVATE_KEY:}
+    public-key: ${BULLVANE_JWT_PUBLIC_KEY:}
+  outbox:
+    poll-interval-ms: 20
+  exchange:
+    mode: ${BULLVANE_EXCHANGE_MODE:embedded}      # embedded | kafka
+    kafka-bootstrap: ${BULLVANE_KAFKA:localhost:19092}
+    engine-status-url: ${BULLVANE_ENGINE_STATUS:http://localhost:8082/status}

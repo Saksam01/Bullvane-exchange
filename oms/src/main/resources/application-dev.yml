@@ -1,0 +1,8 @@
+# mvn -pl oms spring-boot:run -Dspring-boot.run.profiles=dev
+# Starts a real PostgreSQL in-process (no Docker) with data kept in ./.bullvane-pg, and seeds a demo account.
+bullvane:
+  embedded-postgres:
+    enabled: true
+    port: 54329
+    data-dir: .bullvane-pg
+  seed-demo: true

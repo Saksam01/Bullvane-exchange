@@ -1,0 +1,6 @@
+# Full stack: docker compose up -d, start the engine service, then
+#   java -jar oms/target/oms-0.1.0-SNAPSHOT.jar --spring.profiles.active=kafka
+bullvane:
+  exchange:
+    mode: kafka
+  seed-demo: true

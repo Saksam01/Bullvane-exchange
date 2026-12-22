@@ -1,0 +1,47 @@
+# Local infrastructure for Bullvane: PostgreSQL (ledger) and Redpanda (Kafka-compatible command and event log).
+#   docker compose up -d
+# The order service and the engine service run on the host and connect to localhost:5432 and localhost:19092.
+
+name: bullvane
+
+services:
+  postgres:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_DB: bullvane
+      POSTGRES_USER: bullvane
+      POSTGRES_PASSWORD: bullvane          # local development only
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bullvane -d bullvane"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redpanda:
+    image: redpandadata/redpanda:v26.3.2
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container               # single node, relaxed fsync: development only
+      - --smp=1
+      - --memory=768M
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092"
+      - "9644:9644"                        # admin API
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  pg-data:
+  redpanda-data:

@@ -1,0 +1,40 @@
+package dev.bullvane.oms.config;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties("bullvane")
+public record BullvaneProperties(
+        long startingCashPaise,
+        Fees fees,
+        Risk risk,
+        Jwt jwt,
+        Outbox outbox,
+        EmbeddedPostgres embeddedPostgres,
+        Exchange exchange,
+        boolean seedDemo) {
+
+    /**
+     * {@code embedded}: engines run inside this process, fed straight from the outbox (no Kafka needed).
+     * {@code kafka}: commands go to Kafka and the separate engine service matches them.
+     */
+    public record Exchange(String mode, String kafkaBootstrap, String engineStatusUrl) {
+        public boolean kafka() {
+            return "kafka".equals(mode);
+        }
+    }
+
+    public record Fees(int takerBps, int makerBps) {
+    }
+
+    public record Risk(int priceBandBps, int marketProtectionBps, long maxOrderValuePaise) {
+    }
+
+    public record Jwt(String issuer, int accessTokenMinutes, int refreshTokenDays, String privateKey, String publicKey) {
+    }
+
+    public record Outbox(long pollIntervalMs) {
+    }
+
+    public record EmbeddedPostgres(boolean enabled, int port, String dataDir) {
+    }
+}
