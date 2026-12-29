@@ -1,0 +1,125 @@
+.chart {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  user-select: none;
+}
+
+.chart svg {
+  display: block;
+}
+
+.chart-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--stone);
+}
+
+.chart-readout {
+  position: absolute;
+  top: 10px;
+  left: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: 12px;
+  color: var(--smoke);
+  pointer-events: none;
+}
+
+.chart-readout b {
+  font-weight: 500;
+  color: var(--ivory);
+}
+
+.chart .grid {
+  stroke: #17150f;
+  stroke-width: 1;
+}
+
+.chart .axis {
+  fill: var(--smoke);
+  font-size: 11px;
+}
+
+.chart .candle line {
+  stroke-width: 1;
+}
+
+.chart .candle.rise line,
+.chart .candle.rise rect:not(.vol) {
+  stroke: var(--verdigris);
+  fill: var(--verdigris);
+}
+
+.chart .candle.fall line,
+.chart .candle.fall rect:not(.vol) {
+  stroke: var(--garnet);
+  fill: var(--garnet);
+}
+
+.chart .candle .vol {
+  fill: rgba(200, 164, 107, 0.16);
+}
+
+.chart .candle.latest {
+  animation: candle-in 0.6s var(--ease-out);
+}
+
+@keyframes candle-in {
+  from {
+    opacity: 0.2;
+  }
+}
+
+.chart .candle rect:not(.vol) {
+  transition: y 0.35s var(--ease-out), height 0.35s var(--ease-out);
+}
+
+.chart .last-line {
+  stroke: var(--bronze);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+  opacity: 0.8;
+  transition: y1 0.35s var(--ease-out), y2 0.35s var(--ease-out);
+}
+
+.chart .last-tag {
+  transition: transform 0.35s var(--ease-out);
+}
+
+.chart .last-tag rect {
+  fill: var(--bronze);
+}
+
+.chart .last-tag text {
+  fill: #17120a;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.chart .crosshair line {
+  stroke: rgba(235, 217, 180, 0.35);
+  stroke-dasharray: 3 3;
+}
+
+.chart .hover-time {
+  fill: var(--champagne);
+  paint-order: stroke;
+  stroke: var(--plinth-raised);
+  stroke-width: 6px;
+}
+
+@media (max-width: 640px) {
+  .chart-readout {
+    gap: 2px 10px;
+    font-size: 11px;
+    right: 72px;
+  }
+
+  .chart-readout > :last-child {
+    display: none;
+  }
+}

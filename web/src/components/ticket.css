@@ -1,0 +1,162 @@
+.ticket {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+}
+
+.ticket-side {
+  width: 100%;
+}
+
+.ticket-side button {
+  height: 36px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ticket-side .thumb-buy {
+  background: var(--verdigris);
+  box-shadow: none;
+}
+
+.ticket-side .thumb-sell {
+  background: var(--garnet);
+  box-shadow: none;
+}
+
+.ticket-side button[aria-pressed='true'] {
+  color: #0c0907;
+}
+
+.ticket-row {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr;
+  gap: 8px;
+}
+
+.ticket-row .segmented {
+  width: 100%;
+}
+
+.ticket-row .segmented button {
+  padding: 0 6px;
+}
+
+.segmented button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.ticket-hint {
+  margin-top: -6px;
+  font-size: 12px;
+  min-height: 18px;
+}
+
+.stepper {
+  display: grid;
+  grid-template-columns: 40px 1fr 40px;
+}
+
+.stepper .input {
+  border-radius: 0;
+  text-align: center;
+  border-left: 0;
+  border-right: 0;
+}
+
+.stepper button {
+  border: 1px solid var(--seam-strong);
+  background: var(--plinth-high);
+  color: var(--stone);
+  font-size: 18px;
+  transition: color 0.2s, background-color 0.2s;
+}
+
+.stepper button:first-child {
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
+}
+
+.stepper button:last-child {
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+}
+
+.stepper button:hover {
+  color: var(--ivory);
+  background: #1a181c;
+}
+
+.market-note {
+  display: flex;
+  align-items: center;
+  color: var(--stone);
+  font-size: 13px;
+}
+
+.ticket-portions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: -6px;
+}
+
+.ticket-portions button {
+  height: 28px;
+  border: 1px solid var(--seam);
+  border-radius: 4px;
+  background: none;
+  color: var(--stone);
+  font-size: 12px;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.ticket-portions button:hover:not(:disabled) {
+  border-color: var(--bronze-deep);
+  color: var(--champagne);
+}
+
+.ticket-summary {
+  margin: 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--seam);
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ticket-summary div {
+  display: flex;
+  justify-content: space-between;
+}
+
+.ticket-summary dt {
+  color: var(--stone);
+}
+
+.ticket-summary dd {
+  margin: 0;
+}
+
+.ticket-halt,
+.ticket-error {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  animation: rise-in 0.35s var(--ease-out);
+}
+
+.ticket-halt {
+  background: var(--bronze-wash);
+  color: var(--champagne);
+}
+
+.ticket-error {
+  background: var(--garnet-wash);
+  color: #eda39b;
+}
+
+.ticket-submit {
+  width: 100%;
+  height: 46px;
+  font-size: 15px;
+}

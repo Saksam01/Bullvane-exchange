@@ -1,0 +1,231 @@
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--display);
+  font-weight: 400;
+  font-size: 21px;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  color: var(--ivory);
+}
+
+.wordmark .mark {
+  color: var(--bronze);
+  margin-top: -3px;
+}
+
+.shell {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 32px;
+  height: 60px;
+  padding: 0 24px;
+  background: rgba(6, 6, 8, 0.86);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--seam);
+}
+
+.topbar-brand {
+  text-decoration: none;
+}
+
+.topnav {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  height: 100%;
+}
+
+.topnav a {
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  color: var(--stone);
+  text-decoration: none;
+  font-weight: 500;
+  font-size: 14px;
+  transition: color 0.3s var(--ease-out);
+}
+
+.topnav a:hover,
+.topnav a.active {
+  color: var(--ivory);
+}
+
+.nav-indicator {
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--bronze-deep), var(--champagne), var(--bronze-deep));
+  border-radius: 2px;
+  transition: transform 0.5s var(--ease-out), width 0.5s var(--ease-out), opacity 0.3s;
+}
+
+.route-sweep {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--champagne), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: sweep 0.9s var(--ease-in-out) forwards;
+  pointer-events: none;
+}
+
+@keyframes sweep {
+  from {
+    background-position: -40% 0;
+  }
+  to {
+    background-position: 140% 0;
+    opacity: 0;
+  }
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.feed-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--stone);
+}
+
+.feed-status.live .dot {
+  color: var(--verdigris);
+}
+
+.feed-status.reconnecting .dot,
+.feed-status.connecting .dot {
+  color: var(--bronze);
+}
+
+.cash {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--seam);
+  border-radius: var(--radius-control);
+  text-decoration: none;
+  font-size: 14px;
+  transition: border-color 0.3s var(--ease-out);
+}
+
+.cash:hover {
+  border-color: var(--bronze-deep);
+}
+
+.account {
+  position: relative;
+}
+
+.avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--bronze-deep);
+  background: radial-gradient(circle at 30% 25%, #3a2e1d, #15110b);
+  color: var(--champagne);
+  font-family: var(--display);
+  font-size: 16px;
+  padding-top: 3px;
+  transition: border-color 0.3s var(--ease-out);
+}
+
+.avatar:hover {
+  border-color: var(--champagne);
+}
+
+.account-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 10px);
+  min-width: 220px;
+  padding: 14px;
+  border: 1px solid var(--seam-strong);
+  border-radius: var(--radius-panel);
+  background: var(--plinth-high);
+  box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.9);
+  transform-origin: top right;
+  animation: menu-in 0.3s var(--ease-out);
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+}
+
+.account-name {
+  font-weight: 600;
+}
+
+.account-email {
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.account-item {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  text-align: left;
+  color: var(--stone);
+}
+
+.account-item:hover {
+  background: var(--plinth-raised);
+  color: var(--ivory);
+}
+
+.page {
+  flex: 1;
+  view-transition-name: page;
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .topbar {
+    grid-template-columns: auto auto;
+    gap: 12px;
+    height: auto;
+    padding: 10px 16px 0;
+  }
+
+  .topnav {
+    grid-column: 1 / -1;
+    order: 3;
+    height: 44px;
+    overflow-x: auto;
+  }
+
+  .feed-status,
+  .cash .faint {
+    display: none;
+  }
+}

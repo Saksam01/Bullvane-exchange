@@ -1,0 +1,127 @@
+.ladder {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  min-height: 0;
+}
+
+.ladder-cols,
+.ladder-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+}
+
+.ladder-cols {
+  height: 32px;
+  color: var(--smoke);
+  font-size: 12px;
+}
+
+.ladder-cols span:not(:first-child),
+.ladder-row .qty,
+.ladder-row .total {
+  text-align: right;
+}
+
+.ladder-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.ladder-row {
+  position: relative;
+  height: 25px;
+  width: 100%;
+  border: 0;
+  background: none;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ivory);
+  isolation: isolate;
+}
+
+button.ladder-row:hover {
+  background: rgba(200, 164, 107, 0.06);
+}
+
+.ladder-row .depth {
+  position: absolute;
+  inset: 2px 0;
+  z-index: -2;
+  transform-origin: right center;
+  transition: transform 0.45s var(--ease-out);
+}
+
+.ladder-rows.bid .depth {
+  background: linear-gradient(90deg, transparent, rgba(116, 184, 156, 0.16));
+}
+
+.ladder-rows.ask .depth {
+  background: linear-gradient(90deg, transparent, rgba(210, 103, 92, 0.16));
+}
+
+.ladder-row .glint {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
+.ladder-row .glint.more {
+  animation: glint-up 0.9s var(--ease-out);
+}
+
+.ladder-row .glint.less {
+  animation: glint-down 0.9s var(--ease-out);
+}
+
+.ladder-rows.bid .price {
+  color: var(--verdigris);
+}
+
+.ladder-rows.ask .price {
+  color: var(--garnet);
+}
+
+.ladder-row .total {
+  color: var(--stone);
+}
+
+.ladder-spread {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 10px 16px;
+  margin: 4px 0;
+  border-top: 1px solid var(--seam);
+  border-bottom: 1px solid var(--seam);
+  font-size: 16px;
+  color: var(--champagne);
+}
+
+.ladder-spread .faint {
+  font-size: 12px;
+}
+
+.plinth-book .ladder-row {
+  grid-template-columns: 1fr auto;
+  height: 28px;
+  padding: 0 4px;
+  font-size: 14px;
+}
+
+.plinth-book .ladder-row .total {
+  display: none;
+}
+
+.plinth-book .ladder-row .qty {
+  color: var(--stone);
+}
+
+.ladder-row .none {
+  grid-column: 1 / -1;
+  color: var(--smoke);
+  font-size: 12px;
+}

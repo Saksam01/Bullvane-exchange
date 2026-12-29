@@ -1,0 +1,129 @@
+.toasts {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(360px, calc(100vw - 40px));
+}
+
+.toast {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 12px;
+  padding: 14px 14px 14px 16px;
+  border: 1px solid var(--seam-strong);
+  border-radius: var(--radius-panel);
+  background: rgba(19, 18, 21, 0.92);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.8);
+  animation: toast-in 0.55s var(--ease-out);
+}
+
+.toast.leaving {
+  animation: toast-out 0.3s var(--ease-in-out) forwards;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.98);
+  }
+}
+
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+
+.toast-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.toast-body {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--stone);
+}
+
+.toast-bar {
+  width: 3px;
+  height: 36px;
+  border-radius: 2px;
+  background: var(--bronze);
+}
+
+.toast-bar.error {
+  background: var(--garnet);
+}
+
+.toast-close {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--smoke);
+}
+
+.toast-close:hover {
+  color: var(--ivory);
+  background: var(--plinth-high);
+}
+
+.seal {
+  overflow: visible;
+}
+
+.seal-ring {
+  fill: none;
+  stroke: var(--bronze);
+  stroke-width: 1.5;
+  stroke-dasharray: 101;
+  stroke-dashoffset: 101;
+  animation: seal-draw 0.7s var(--ease-out) 0.05s forwards;
+}
+
+.seal-inner {
+  fill: var(--bronze);
+  transform-origin: center;
+  transform: scale(0);
+  animation: seal-press 0.5s var(--ease-out) 0.35s forwards;
+}
+
+.seal-tick {
+  fill: none;
+  stroke: #17120a;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 18;
+  stroke-dashoffset: 18;
+  animation: seal-draw 0.4s var(--ease-out) 0.6s forwards;
+}
+
+@keyframes seal-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes seal-press {
+  0% {
+    transform: scale(0);
+  }
+  70% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}

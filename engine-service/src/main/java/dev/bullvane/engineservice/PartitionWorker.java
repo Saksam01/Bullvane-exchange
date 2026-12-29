@@ -71,6 +71,7 @@ import org.slf4j.LoggerFactory;
 final class PartitionWorker implements Runnable {
 
     private static final Logger log = LoggerFactory.getLogger(PartitionWorker.class);
+    static final long STALL_MILLIS = 30_000;
     static final String GROUP = "bullvane-engine";
 
     private final int partition;
@@ -159,11 +160,17 @@ final class PartitionWorker implements Runnable {
             c.assign(List.of(commands));
             initTransactions(producer);           // fences any older instance with the same transactional id
             rebuild(c);
-            state = "LIVE";
+            long lastProgress = System.currentTimeMillis();
+            long lastStallCheck = lastProgress;
             while (running) {
                 ConsumerRecords<String, byte[]> batch = c.poll(Duration.ofMillis(100));
+                long now = System.currentTimeMillis();
                 if (!batch.isEmpty()) {
                     processBatch(c, producer, batch);
+                    lastProgress = now;
+                } else if (now - lastProgress > STALL_MILLIS && now - lastStallCheck > STALL_MILLIS / 3) {
+                    lastStallCheck = now;
+                    stallCheck(c);
                 }
                 lag = c.currentLag(commands).orElse(0);
             }
@@ -185,6 +192,21 @@ final class PartitionWorker implements Runnable {
             } else if (!"FENCED".equals(state) && !"FAILED".equals(state)) {
                 state = "STOPPED";
             }
+        }
+    }
+
+    /**
+     * A consumer can keep polling and get nothing after the broker restarts with a shorter log, its fetch
+     * position stuck beyond what the broker now has. If committed commands are waiting and none arrived for
+     * {@link #STALL_MILLIS}, fail the worker so the supervisor rebuilds it from the snapshot and the log.
+     */
+    private void stallCheck(KafkaConsumer<String, byte[]> c) {
+        long end = c.endOffsets(Set.of(commands)).get(commands);
+        OffsetAndMetadata committed = c.committed(Set.of(commands)).get(commands);
+        long done = committed == null ? 0 : committed.offset();
+        if (end > done) {
+            throw new IllegalStateException("partition " + partition + " stalled: " + (end - done)
+                    + " committed commands waiting, none received for " + STALL_MILLIS / 1000 + " s");
         }
     }
 
@@ -362,6 +384,7 @@ final class PartitionWorker implements Runnable {
         // the first batch after going live instead of being replayed again by every restart until then.
         sinceSnapshot = (int) Math.min(count, Integer.MAX_VALUE);
         rebuildMillis = (System.nanoTime() - started) / 1_000_000;
+        state = "LIVE";
         publishStatus();
         log.info("partition {}: rebuilt {} book(s) from {} + {} commands (offset {}) in {} ms{}", partition, engines.size(),
                 from > 0 ? "snapshot at " + from : "no snapshot", count, upTo, rebuildMillis,

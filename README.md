@@ -17,7 +17,7 @@ The full design is in [`../PLAN.md`](../PLAN.md) for now; it moves to `docs/ARCH
 | [`marketdata`](marketdata/README.md) | Phases 4, 6 done | Books, trades, candles and tickers over WebSockets, rebuilt from the event log. Sequence numbers, resync, slow-client conflation, and halt status on tickers. |
 | [`bots`](bots/README.md) | Phases 5, 6 done | Market makers, noise and momentum traders that trade through the public API. Four load levels, switchable live, and a price shock for demos. They pull their orders from a halted symbol. |
 | [`ops`](ops/README.md) | Phases 5, 6 done | Prometheus and a provisioned Grafana dashboard: throughput, p50/p99 latency, Kafka lag, backlogs, ledger invariants, halts and snapshots. |
-| `web` | Planned | Terminal, portfolio, ledger and system console (designs ready). |
+| [`web`](web/README.md) | Phase 7 done | React app: a landing page with the live book under the bull and bear, a trading terminal, portfolio, ledger and system console. Live over WebSockets, no UI kit. |
 
 ## Build
 
@@ -41,11 +41,18 @@ java -jar marketdata/target/marketdata-0.1.0-SNAPSHOT.jar                   # We
 java -jar bots/target/bots-0.1.0-SNAPSHOT.jar                               # bots on :8084
 ```
 
-The bots start trading at once. Dashboard: http://localhost:3000. Change the load with `curl -X PUT localhost:8084/v1/bots/level -H 'Content-Type: application/json' -d '{"level":"BUSY"}'` (`OFF`, `CALM`, `BUSY`, `STRESS`).
+The bots start trading at once. Dashboard: http://localhost:3000 (if Windows has reserved port 3000, start with `GRAFANA_PORT=3300` and use :3300). Change the load with `curl -X PUT localhost:8084/v1/bots/level -H 'Content-Type: application/json' -d '{"level":"BUSY"}'` (`OFF`, `CALM`, `BUSY`, `STRESS`).
 
 Watch the streams while `python scripts/load.py 20` runs: `node scripts/ws-check.mjs 20 INFY TCS`.
 
-Demo login: `demo@bullvane.dev` / `demo-trader-2026` (local seed data).
+Then the web app, on http://localhost:5173 (needs Node 20+):
+
+```sh
+npm --prefix web install
+npm --prefix web run dev
+```
+
+Demo login: `demo@bullvane.dev` / `demo-trader-2026` (local seed data). "Try the demo" on the landing page signs in with it.
 
 Without Docker, `--spring.profiles.active=dev` runs the order service alone, with PostgreSQL and the engines inside the process.
 
@@ -106,6 +113,9 @@ Load testing found and fixed these:
 | Settlement and order placement deadlocked about once a second (found by the chaos test) | Settlement locks all the accounts a batch touches in one sorted statement before it starts |
 | After a halt resumed, quotes from before it traded at once and halted the symbol again | Bots cancel their orders in a halted symbol, as real market makers do |
 | After a full replay, restarts kept replaying the whole log until the next scheduled snapshot | The replayed tail counts toward the next snapshot, so the first live batch writes one |
+| After a worker restarted itself, its status stayed `REBUILDING` while it was trading | A partition is marked live at the end of every rebuild, not only the first |
+| Redpanda ran out of its 768 MB and crashed when every service caught up from a large log at once | Redpanda gets 1.5 GB |
+| After that broker restart, 9 of 10 engine workers kept polling and received nothing, with no error, while commands piled up | A watchdog fails a worker that gets nothing for 30 s while committed commands wait; the supervisor rebuilds it from snapshot and log |
 
 Result: at calm load, order-to-ack time fell from 3.3 s to 0.45 s, and stress throughput rose from 17–22 to 32 orders/s.
 

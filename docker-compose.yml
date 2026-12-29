@@ -29,7 +29,7 @@ services:
       - start
       - --mode=dev-container               # single node, relaxed fsync: development only
       - --smp=1
-      - --memory=768M
+      - --memory=1536M
       - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
       - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
     ports:
@@ -57,7 +57,7 @@ services:
   grafana:
     image: grafana/grafana:13.3.3
     ports:
-      - "3000:3000"
+      - "${GRAFANA_PORT:-3000}:3000"   # Windows may reserve 3000 after a reboot; set GRAFANA_PORT
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}    # local development only
       GF_AUTH_ANONYMOUS_ENABLED: "true"                               # read-only dashboards without logging in

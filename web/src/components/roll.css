@@ -1,0 +1,44 @@
+.roll {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+  transition: color 0.9s var(--ease-out);
+}
+
+.roll.tone-up {
+  color: var(--verdigris);
+  transition-duration: 0.12s;
+}
+
+.roll.tone-down {
+  color: var(--garnet);
+  transition-duration: 0.12s;
+}
+
+.roll-digit {
+  position: relative;
+  display: inline-block;
+  height: 1.15em;
+  line-height: 1.15em;
+  overflow: hidden;
+  vertical-align: baseline;
+}
+
+.roll-ghost {
+  visibility: hidden;
+}
+
+.roll-strip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: center;
+  transition: transform 0.7s var(--ease-out);
+}
+
+.roll-strip > span {
+  height: 1.15em;
+}
