@@ -26,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
@@ -162,15 +161,17 @@ final class PartitionWorker implements Runnable {
             rebuild(c);
             long lastProgress = System.currentTimeMillis();
             long lastStallCheck = lastProgress;
+            long suspectAt = -1;
             while (running) {
                 ConsumerRecords<String, byte[]> batch = c.poll(Duration.ofMillis(100));
                 long now = System.currentTimeMillis();
                 if (!batch.isEmpty()) {
                     processBatch(c, producer, batch);
                     lastProgress = now;
+                    suspectAt = -1;
                 } else if (now - lastProgress > STALL_MILLIS && now - lastStallCheck > STALL_MILLIS / 3) {
                     lastStallCheck = now;
-                    stallCheck(c);
+                    suspectAt = stallCheck(c, suspectAt);
                 }
                 lag = c.currentLag(commands).orElse(0);
             }
@@ -196,18 +197,22 @@ final class PartitionWorker implements Runnable {
     }
 
     /**
-     * A consumer can keep polling and get nothing after the broker restarts with a shorter log, its fetch
-     * position stuck beyond what the broker now has. If committed commands are waiting and none arrived for
-     * {@link #STALL_MILLIS}, fail the worker so the supervisor rebuilds it from the snapshot and the log.
+     * A consumer can keep polling and get nothing after the broker restarts with a different log, its fetch
+     * position left where the broker no longer serves it. An idle worker compares its position with the end
+     * of the log; if they differ on two checks in a row with the position unchanged, it fails so the
+     * supervisor rebuilds it from the snapshot and the log. Returns the suspect position, or -1 if healthy.
      */
-    private void stallCheck(KafkaConsumer<String, byte[]> c) {
+    private long stallCheck(KafkaConsumer<String, byte[]> c, long suspectAt) {
         long end = c.endOffsets(Set.of(commands)).get(commands);
-        OffsetAndMetadata committed = c.committed(Set.of(commands)).get(commands);
-        long done = committed == null ? 0 : committed.offset();
-        if (end > done) {
-            throw new IllegalStateException("partition " + partition + " stalled: " + (end - done)
-                    + " committed commands waiting, none received for " + STALL_MILLIS / 1000 + " s");
+        long position = c.position(commands);
+        if (position == end) {
+            return -1;
         }
+        if (position == suspectAt) {
+            throw new IllegalStateException("partition " + partition + " stalled at offset " + position
+                    + " while the log ends at " + end);
+        }
+        return position;
     }
 
     private void processBatch(KafkaConsumer<String, byte[]> c, KafkaProducer<String, byte[]> producer,

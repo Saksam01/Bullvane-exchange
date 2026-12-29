@@ -40,6 +40,7 @@ public final class EngineService implements AutoCloseable {
     private final List<Thread> threads = new ArrayList<>();
     private final Map<String, SymbolStatus> symbols = new ConcurrentHashMap<>();
     private final PrometheusMeterRegistry metrics = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+    private final JvmGcMetrics gcMetrics = new JvmGcMetrics();
 
     private final Options options;
 
@@ -52,7 +53,7 @@ public final class EngineService implements AutoCloseable {
         this.bootstrap = bootstrap;
         metrics.config().commonTags("service", "engine");
         new JvmMemoryMetrics().bindTo(metrics);
-        new JvmGcMetrics().bindTo(metrics);
+        gcMetrics.bindTo(metrics);
         new JvmThreadMetrics().bindTo(metrics);
         new ProcessorMetrics().bindTo(metrics);
     }
@@ -100,5 +101,6 @@ public final class EngineService implements AutoCloseable {
         for (Thread t : threads) {
             t.join(10_000);
         }
+        gcMetrics.close();
     }
 }

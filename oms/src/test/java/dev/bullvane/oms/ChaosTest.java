@@ -166,7 +166,8 @@ class ChaosTest extends TestSupport {
     }
 
     private static EngineService startEngine() {
-        EngineService e = new EngineService(REDPANDA.getBootstrapServers(), OPTIONS).start();
+        EngineService e = new EngineService(REDPANDA.getBootstrapServers(), OPTIONS);
+        e.start();
         long deadline = System.currentTimeMillis() + 60_000;
         while (!e.live()) {
             if (System.currentTimeMillis() > deadline) {

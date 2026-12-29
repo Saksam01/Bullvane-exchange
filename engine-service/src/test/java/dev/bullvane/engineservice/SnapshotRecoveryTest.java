@@ -56,14 +56,16 @@ class SnapshotRecoveryTest {
         produceRandomCommands();
 
         Map<String, String> live;
-        try (EngineService first = new EngineService(REDPANDA.getBootstrapServers(), OPTIONS).start()) {
+        try (EngineService first = new EngineService(REDPANDA.getBootstrapServers(), OPTIONS)) {
+            first.start();
             awaitAllApplied(first);
             live = hashes(first);
             long written = first.status().partitions().stream().mapToLong(EngineService.PartitionStatus::snapshotsWritten).sum();
             assertTrue(written >= 2 * (COMMANDS / 2 / 400) - 2, "snapshots written while trading: " + written);
         }
 
-        try (EngineService second = new EngineService(REDPANDA.getBootstrapServers(), OPTIONS).start()) {
+        try (EngineService second = new EngineService(REDPANDA.getBootstrapServers(), OPTIONS)) {
+            second.start();
             awaitLive(second);
             assertEquals(live, hashes(second), "restored from snapshots");
             for (String s : SYMBOLS) {
@@ -74,7 +76,8 @@ class SnapshotRecoveryTest {
         }
 
         EngineService.Options fullReplay = new EngineService.Options(300, 60_000, 400, false);
-        try (EngineService third = new EngineService(REDPANDA.getBootstrapServers(), fullReplay).start()) {
+        try (EngineService third = new EngineService(REDPANDA.getBootstrapServers(), fullReplay)) {
+            third.start();
             awaitLive(third);
             assertEquals(live, hashes(third), "a full replay of the log gives the same books");
         }
@@ -86,7 +89,8 @@ class SnapshotRecoveryTest {
             p.send(new ProducerRecord<>(Topics.SNAPSHOTS, 2, SnapshotMessage.key(2),
                     Codec.encode(new SnapshotMessage(2, SENT.get("INFY"), List.of(bogus))))).get();
         }
-        try (EngineService fourth = new EngineService(REDPANDA.getBootstrapServers(), OPTIONS).start()) {
+        try (EngineService fourth = new EngineService(REDPANDA.getBootstrapServers(), OPTIONS)) {
+            fourth.start();
             awaitLive(fourth);
             assertEquals(live, hashes(fourth), "fell back to a full replay");
             assertEquals(-1, partition(fourth, 2).restoredFromOffset());

@@ -31,7 +31,8 @@ public final class Main {
                 Integer.parseInt(env.getOrDefault("BULLVANE_SNAPSHOT_EVERY", "5000")),
                 !"false".equals(env.get("BULLVANE_RESTORE_SNAPSHOTS")));   // false: always replay the whole log
 
-        EngineService service = new EngineService(bootstrap, options).start();
+        EngineService service = new EngineService(bootstrap, options);
+        service.start();
 
         HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
         http.createContext("/status", ex -> {

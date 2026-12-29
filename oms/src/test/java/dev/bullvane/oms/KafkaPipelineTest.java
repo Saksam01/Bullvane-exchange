@@ -3,13 +3,8 @@ package dev.bullvane.oms;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dev.bullvane.engine.EventSink;
-import dev.bullvane.engine.MatchingEngine;
-import dev.bullvane.engine.Side;
-import dev.bullvane.engine.TimeInForce;
 import dev.bullvane.engineservice.EngineService;
 import dev.bullvane.engineservice.SymbolStatus;
-import dev.bullvane.protocol.CommandMessage;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
@@ -136,7 +131,8 @@ class KafkaPipelineTest extends TestSupport {
     }
 
     private static EngineService startEngine() {
-        EngineService e = new EngineService(REDPANDA.getBootstrapServers()).start();
+        EngineService e = new EngineService(REDPANDA.getBootstrapServers());
+        e.start();
         long deadline = System.currentTimeMillis() + 60_000;
         while (!e.live()) {
             if (System.currentTimeMillis() > deadline) {
